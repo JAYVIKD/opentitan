@@ -1873,3 +1873,111 @@ test_suite(
     name = "fpga09_manuf_state_suite",
     tests = [":" + c["name"] for c in _FPGA09_CASES],
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-10: `life_cycle_state` Bitmask (Bit 10) Across DEV/PROD/PROD_END/RMA
+# (TEST_UNLOCKED0 is verified in `//sw/device/silicon_creator/rom/e2e/delegation`
+# because RTL disables `lc_keymgr_en_o` in TEST_UNLOCKED0..7.)
+# ---------------------------------------------------------------------------
+
+[
+    otp_image(
+        name = "otp_img_delegation_{}".format(lc),
+        testonly = True,
+        src = "//hw/top_earlgrey/data/otp:otp_json_{}".format(lc),
+        overlays = STD_OTP_OVERLAYS + [
+            "//sw/device/silicon_creator/rom_ext/e2e:otp_json_secret2_locked",
+            "//sw/device/silicon_creator/rom/e2e/delegation:otp_json_keymgr_otp_meas_en",
+        ],
+    )
+    for lc in [
+        "dev",
+        "prod",
+        "prod_end",
+    ]
+]
+
+_FPGA10_LC_STATES = [
+    ("dev", 0x02, ":otp_img_delegation_dev"),
+    ("prod", 0x04, ":otp_img_delegation_prod"),
+    ("prod_end", 0x08, ":otp_img_delegation_prod_end"),
+    ("rma", 0x10, _OTP_DELEGATION),
+]
+
+_FPGA10_ROM_EXT_CASES = [
+    {
+        "name": "fpga10_lc_{}_{}".format(lc_name, "match" if is_match else "mismatch"),
+        "lc_mask": lc_bit if is_match else (0x1f ^ lc_bit),
+        "otp": otp_img,
+        "bfv": None if is_match else CONST.BFV.DELEGATION.BAD_LIFECYCLE,
+    }
+    for (lc_name, lc_bit, otp_img) in _FPGA10_LC_STATES
+    for is_match in [
+        True,
+        False,
+    ]
+]
+
+[
+    manifest(d = {
+        "name": "manifest_{}".format(c["name"]),
+        "identifier": hex(CONST.OWNER),
+        "version_major": "1",
+        "version_minor": "0",
+        "security_version": "1",
+        "max_key_version": "1",
+        "binding_value": _SHARED_BINDING_VALUE,
+        "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+        "delegate_ecdsa_keys": [_BL0_LEAF_ECDSA],
+        "issuer_ecdsa_keys": [_OWNER_ROOT_PROD_ECDSA],
+        "delegation_chain": delegation_chain([
+            delegation_cert(
+                allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+                cert_type = "LEAF",
+                key_diversifier = [0] * 7,
+                key_domain = "Prod",
+                life_cycle_state = c["lc_mask"],
+                max_security_version = 5,
+                min_security_version = 1,
+                target_identifier = "OTB0",
+                # Capabilities (0x7800) | Bit 10 life_cycle_state (0x0400) = 0x7c00.
+                usage_constraint = 0x7c00,
+            ),
+        ]),
+    })
+    for c in _FPGA10_ROM_EXT_CASES
+]
+
+[
+    opentitan_test(
+        name = c["name"],
+        srcs = ["rom_ext_delegation_e2e_test.c"],
+        defines = [
+            "EXPECTED_ROM_EXT_SLOT=kBootSlotA",
+            "EXPECTED_ROM_DELEGATION_DEPTH=0u",
+            "EXPECTED_BL0_SLOT=kBootSlotA",
+            "CHECK_KEYMGR_CDI1=0",
+            "CHECK_DEBUG_LOCKED=0",
+            "BOOT_SVC_DENIAL_MODE=0",
+        ],
+        ecdsa_key = _BL0_LEAF_ECDSA,
+        exec_env = {
+            "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+        },
+        fpga = fpga_params(
+            exit_failure = "PASS|FAIL|FAULT|BFV:.{8}" if c["bfv"] else DEFAULT_TEST_FAILURE_MSG,
+            exit_success = "BFV:{}".format(hex_digits(c["bfv"])) if c["bfv"] else DEFAULT_TEST_SUCCESS_MSG,
+            otp = c["otp"],
+            rom_ext = _ROM_EXT_DELEGATION,
+            testopt_clear_before_test = "True",
+        ),
+        manifest = ":manifest_{}".format(c["name"]),
+        deps = _COMMON_DEPS,
+    )
+    for c in _FPGA10_ROM_EXT_CASES
+]
+
+test_suite(
+    name = "fpga10_lifecycle_rom_ext_suite",
+    tests = [":" + c["name"] for c in _FPGA10_ROM_EXT_CASES],
+)

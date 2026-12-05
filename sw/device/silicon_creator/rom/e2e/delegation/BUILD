@@ -673,3 +673,118 @@ test_suite(
         ":tier2_ecdsa_dev_boot",
     ] + [":" + t["name"] for t in _SINGLE_SLOT_NEG_TESTS],
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-10: `life_cycle_state` Bitmask (Bit 10) in `TEST_UNLOCKED0` (Bit 0x01)
+# (Mask ROM runs in TEST_UNLOCKED0 with unlocked SECRET2 since RTL disables
+# `lc_keymgr_en_o` in TEST_UNLOCKED0..7, exercising the shared
+# `delegation_check_constraints()` / `delegation_lc_state_to_mask()` path.)
+# ---------------------------------------------------------------------------
+
+otp_image(
+    name = "otp_img_delegation_test_unlocked0",
+    testonly = True,
+    src = "//hw/top_earlgrey/data/otp:otp_json_test_unlocked0",
+    overlays = STD_OTP_OVERLAYS,
+)
+
+_FPGA10_TEST_UNLOCKED0_CASES = [
+    {
+        "name": "fpga10_lc_test_unlocked0_match",
+        "lc_mask": 0x01,
+        "bfv": None,
+    },
+    {
+        "name": "fpga10_lc_test_unlocked0_mismatch",
+        # Complement of bit 0 (0x1f ^ 0x01 = 0x1e): all other 4 LC bits set.
+        "lc_mask": 0x1e,
+        "bfv": CONST.BFV.DELEGATION.BAD_LIFECYCLE,
+    },
+]
+
+[
+    manifest(d = {
+        "name": "manifest_{}".format(c["name"]),
+        "identifier": hex(CONST.ROM_EXT),
+        "version_major": "1",
+        "version_minor": "0",
+        "security_version": "1",
+        "max_key_version": "1",
+        "binding_value": _SHARED_BINDING_VALUE,
+        "root_ecdsa_key": _ROOT_KEY,
+        "delegate_ecdsa_keys": [_LEAF_KEY],
+        "issuer_ecdsa_keys": [_ROOT_KEY],
+        "delegation_chain": delegation_chain([
+            delegation_cert(
+                allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+                cert_type = "LEAF",
+                key_diversifier = [0] * 7,
+                key_domain = "Prod",
+                life_cycle_state = c["lc_mask"],
+                max_security_version = 5,
+                min_security_version = 1,
+                target_identifier = "OTRE",
+                # Capabilities (0x7800) | Bit 10 life_cycle_state (0x0400) = 0x7c00.
+                usage_constraint = 0x7c00,
+            ),
+        ]),
+    })
+    for c in _FPGA10_TEST_UNLOCKED0_CASES
+]
+
+opentitan_test(
+    name = "fpga10_lc_test_unlocked0_match",
+    srcs = ["rom_delegation_e2e_test.c"],
+    defines = [
+        "EXPECTED_ROM_EXT_SLOT=kBootSlotA",
+        "EXPECTED_TIER0_SLOT=2u",
+        "EXPECTED_DEPTH=1u",
+        "EXPECTED_KEY_DOMAIN=kOwnerAppDomainProd",
+        "EXPECTED_ALLOW_SECVER_RATCHET=kHardenedBoolTrue",
+        "CHECK_KEYMGR_DPE=0",
+    ],
+    ecdsa_key = _LEAF_KEY,
+    exec_env = {
+        "//hw/top_earlgrey:fpga_cw340_rom_with_fake_keys": None,
+    },
+    fpga = fpga_params(
+        otp = ":otp_img_delegation_test_unlocked0",
+        testopt_clear_before_test = "True",
+    ),
+    linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_creator_slot_a",
+    manifest = ":manifest_fpga10_lc_test_unlocked0_match",
+    deps = _COMMON_DEPS,
+)
+
+opentitan_test(
+    name = "fpga10_lc_test_unlocked0_mismatch",
+    srcs = ["rom_delegation_e2e_test.c"],
+    defines = [
+        "EXPECTED_ROM_EXT_SLOT=kBootSlotA",
+        "EXPECTED_TIER0_SLOT=2u",
+        "EXPECTED_DEPTH=1u",
+        "EXPECTED_KEY_DOMAIN=kOwnerAppDomainProd",
+        "EXPECTED_ALLOW_SECVER_RATCHET=kHardenedBoolTrue",
+        "CHECK_KEYMGR_DPE=0",
+    ],
+    ecdsa_key = _LEAF_KEY,
+    exec_env = {
+        "//hw/top_earlgrey:fpga_cw340_rom_with_fake_keys": None,
+    },
+    fpga = fpga_params(
+        exit_failure = MSG_PASS,
+        exit_success = MSG_TEMPLATE_BFV.format(
+            hex_digits(CONST.BFV.DELEGATION.BAD_LIFECYCLE),
+        ),
+        otp = ":otp_img_delegation_test_unlocked0",
+        testopt_clear_before_test = "True",
+    ),
+    linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_creator_slot_a",
+    manifest = ":manifest_fpga10_lc_test_unlocked0_mismatch",
+    deps = _COMMON_DEPS,
+)
+
+test_suite(
+    name = "fpga10_lifecycle_test_unlocked0_suite",
+    tests = [":" + c["name"] for c in _FPGA10_TEST_UNLOCKED0_CASES],
+)
