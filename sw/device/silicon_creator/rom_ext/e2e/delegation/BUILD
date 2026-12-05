@@ -3199,3 +3199,134 @@ test_suite(
         ":fpga18_ownership_transfer_endorsed",
     ],
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-20: `expiration_epoch` Ignored During Early Boot & Covered by Issuer
+#          Signature
+# ---------------------------------------------------------------------------
+
+_FPGA20_POSITIVE_CASES = [
+    ("zero", [0, 0]),
+    ("past", [1, 0]),
+    ("future", [0xffffffff, 0xffffffff]),
+]
+
+[
+    manifest(d = {
+        "name": "manifest_fpga20_expiration_epoch_{}".format(name),
+        "identifier": hex(CONST.OWNER),
+        "version_major": "1",
+        "version_minor": "0",
+        "security_version": "1",
+        "max_key_version": "1",
+        "binding_value": _SHARED_BINDING_VALUE,
+        "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+        "delegate_ecdsa_keys": [_BL0_LEAF_ECDSA],
+        "issuer_ecdsa_keys": [_OWNER_ROOT_PROD_ECDSA],
+        "delegation_chain": delegation_chain([
+            delegation_cert(
+                allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+                cert_type = "LEAF",
+                expiration_epoch = epoch,
+                key_diversifier = [0] * 7,
+                key_domain = "Prod",
+                max_security_version = 5,
+                min_security_version = 1,
+                target_identifier = "OTB0",
+                usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+            ),
+        ]),
+    })
+    for (name, epoch) in _FPGA20_POSITIVE_CASES
+]
+
+[
+    opentitan_binary(
+        name = "bin_fpga20_expiration_epoch_{}".format(name),
+        testonly = True,
+        srcs = ["rom_ext_delegation_e2e_test.c"],
+        defines = [
+            "EXPECTED_ROM_EXT_SLOT=kBootSlotA",
+            "EXPECTED_ROM_DELEGATION_DEPTH=0u",
+            "EXPECTED_BL0_SLOT=kBootSlotA",
+            "CHECK_KEYMGR_CDI1=1",
+            "CHECK_DEBUG_LOCKED=0",
+            "BOOT_SVC_DENIAL_MODE=0",
+        ],
+        ecdsa_key = _BL0_LEAF_ECDSA,
+        exec_env = [
+            "//hw/top_earlgrey:fpga_cw340_rom_ext",
+        ],
+        linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_owner_slot_a",
+        manifest = ":manifest_fpga20_expiration_epoch_{}".format(name),
+        deps = _COMMON_DEPS,
+    )
+    for (name, _) in _FPGA20_POSITIVE_CASES
+]
+
+filegroup(
+    name = "bin_fpga20_expiration_epoch_past_signed_bin",
+    testonly = True,
+    srcs = [":bin_fpga20_expiration_epoch_past"],
+    output_group = "fpga_cw340_rom_ext_signed_bin",
+)
+
+[
+    opentitan_test(
+        name = "fpga20_expiration_epoch_{}".format(name),
+        exec_env = {
+            "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+        },
+        fpga = fpga_params(
+            assemble = "{rom_ext}@{rom_ext_slot_a} {slot_a}@{owner_slot_a}",
+            binaries = {
+                ":bin_fpga20_expiration_epoch_{}".format(name): "slot_a",
+            },
+            otp = _OTP_DELEGATION,
+            rom_ext = _ROM_EXT_DELEGATION,
+            testopt_clear_before_test = "True",
+        ),
+    )
+    for (name, _) in _FPGA20_POSITIVE_CASES
+]
+
+# Flip 1 bit in `certs[0].constraints.expiration_epoch` (offset 96) WITHOUT
+# re-signing `certs[0].issuer_signature`, while validly re-signing the outer
+# BL0 payload with `_BL0_LEAF_ECDSA`. Proves `expiration_epoch` is strictly
+# covered by `certs[0].issuer_signature` (`kErrorDelegationBadSignature`).
+mutate_bl0_delegated_image(
+    name = "img_fpga20_expiration_epoch_tampered",
+    src = ":bin_fpga20_expiration_epoch_past_signed_bin",
+    corrupt_expiration_epoch_no_resign = 0,
+    leaf_key = _BL0_LEAF_ECDSA,
+)
+
+opentitan_test(
+    name = "fpga20_expiration_epoch_tampered_no_resign",
+    exec_env = {
+        "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+    },
+    fpga = fpga_params(
+        assemble = "{rom_ext}@{rom_ext_slot_a} {slot_a}@{owner_slot_a}",
+        binaries = {
+            ":img_fpga20_expiration_epoch_tampered": "slot_a",
+        },
+        exit_failure = "PASS|FAIL|FAULT|BFV:.{8}",
+        exit_success = "BFV:{}".format(
+            hex_digits(CONST.BFV.DELEGATION.BAD_SIGNATURE),
+        ),
+        otp = _OTP_DELEGATION,
+        rom_ext = _ROM_EXT_DELEGATION,
+        testopt_clear_before_test = "True",
+    ),
+)
+
+test_suite(
+    name = "fpga20_expiration_epoch_suite",
+    tests = [
+        ":fpga20_expiration_epoch_zero",
+        ":fpga20_expiration_epoch_past",
+        ":fpga20_expiration_epoch_future",
+        ":fpga20_expiration_epoch_tampered_no_resign",
+    ],
+)

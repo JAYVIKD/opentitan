@@ -62,6 +62,7 @@ CERT_OFF_TARGET_ID = 80
 CERT_OFF_MIN_SECVER = 84
 CERT_OFF_MAX_SECVER = 88
 CERT_OFF_ALLOWED_SLOTS = 92
+CERT_OFF_EXPIRATION_EPOCH = 96
 CERT_OFF_KEY_DOMAIN = 156
 CERT_OFF_KEY_DIVERSIFIER = 160
 CERT_OFF_ISSUER_SIG = 188
@@ -218,6 +219,7 @@ def main() -> None:
     parser.add_argument("--corrupt-dlgs-sig", type=int, default=None)
     parser.add_argument("--corrupt-manifest-ecdsa-sig", action="store_true")
     parser.add_argument("--corrupt-manifest-spx-sig", action="store_true")
+    parser.add_argument("--corrupt-expiration-epoch-no-resign", type=int, default=None)
     parser.add_argument("--strip-tier", type=int, choices=[0, 1], default=None)
     parser.add_argument("--patch-cert0-type-no-resign", default=None)
     parser.add_argument("--patch-cert0-issuer-id-from-key", default=None)
@@ -413,6 +415,7 @@ def main() -> None:
     skip_cert_resign = (
         args.patch_cert0_type_no_resign is not None
         or args.patch_cert0_issuer_id_from_key is not None
+        or args.corrupt_expiration_epoch_no_resign is not None
         or args.copy_manifest_sig_to_cert0
         or args.strip_dlgs
         or args.swap_dlgs_pk is not None
@@ -540,6 +543,10 @@ def main() -> None:
                                       args.patch_cert0_issuer_id_from_key)
             struct.pack_into("<I", data, cert_off(0) + CERT_OFF_ISSUER_KEY_ID,
                              key_id)
+
+        if args.corrupt_expiration_epoch_no_resign is not None:
+            ct = cert_off(args.corrupt_expiration_epoch_no_resign)
+            data[ct + CERT_OFF_EXPIRATION_EPOCH] ^= 0x01
 
         # When cert re-signing was skipped (e.g. --no-resign), still apply
         # requested cert ECDSA sig corruption/zeroing here.

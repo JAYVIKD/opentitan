@@ -43,6 +43,7 @@ def _mutate_bl0_delegated_image_impl(ctx):
     skip_cert_resign = (
         bool(ctx.attr.patch_cert0_type_no_resign) or
         bool(patch_issuer_key) or
+        ctx.attr.corrupt_expiration_epoch_no_resign >= 0 or
         ctx.attr.copy_manifest_sig_to_cert0 or
         ctx.attr.strip_dlgs or
         bool(swap_dlgs_pk_key) or
@@ -115,6 +116,10 @@ def _mutate_bl0_delegated_image_impl(ctx):
         args.append("--corrupt-manifest-ecdsa-sig")
     if ctx.attr.corrupt_manifest_spx_sig:
         args.append("--corrupt-manifest-spx-sig")
+    if ctx.attr.corrupt_expiration_epoch_no_resign >= 0:
+        args.append("--corrupt-expiration-epoch-no-resign={}".format(
+            ctx.attr.corrupt_expiration_epoch_no_resign,
+        ))
     if ctx.attr.strip_tier >= 0:
         args.append("--strip-tier={}".format(ctx.attr.strip_tier))
     if ctx.attr.patch_cert0_type_no_resign:
@@ -206,6 +211,7 @@ _mutate_bl0_delegated_image = rule(
         "corrupt_dlgs_sig": attr.int(default = -1),
         "corrupt_manifest_ecdsa_sig": attr.bool(default = False),
         "corrupt_manifest_spx_sig": attr.bool(default = False),
+        "corrupt_expiration_epoch_no_resign": attr.int(default = -1),
         "strip_tier": attr.int(default = -1),
         "patch_cert0_type_no_resign": attr.string(),
         "patch_cert0_issuer_id_from_key": attr.label_keyed_string_dict(
