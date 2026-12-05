@@ -28,6 +28,9 @@ def _mutate_bl0_delegated_image_impl(ctx):
     issuer0 = _resolve_key(ctx.attr.issuer0_key, "issuer0_key")
     issuer1 = _resolve_key(ctx.attr.issuer1_key, "issuer1_key")
     leaf = _resolve_key(ctx.attr.leaf_key, "leaf_key")
+    issuer0_spx = _resolve_key(ctx.attr.issuer0_spx_key, "issuer0_spx_key")
+    issuer1_spx = _resolve_key(ctx.attr.issuer1_spx_key, "issuer1_spx_key")
+    leaf_spx = _resolve_key(ctx.attr.leaf_spx_key, "leaf_spx_key")
     patch_issuer_key = _resolve_key(
         ctx.attr.patch_cert0_issuer_id_from_key,
         "patch_cert0_issuer_id_from_key",
@@ -37,6 +40,7 @@ def _mutate_bl0_delegated_image_impl(ctx):
         bool(ctx.attr.patch_cert0_type_no_resign) or
         bool(patch_issuer_key) or
         ctx.attr.copy_manifest_sig_to_cert0 or
+        ctx.attr.strip_dlgs or
         ctx.attr.allow_no_dlgc
     )
     if not ctx.attr.no_resign:
@@ -61,11 +65,24 @@ def _mutate_bl0_delegated_image_impl(ctx):
     if leaf:
         inputs.append(leaf)
         args.append("--leaf-key={}".format(leaf.path))
+    if issuer0_spx:
+        inputs.append(issuer0_spx)
+        args.append("--issuer0-spx-key={}".format(issuer0_spx.path))
+    if issuer1_spx:
+        inputs.append(issuer1_spx)
+        args.append("--issuer1-spx-key={}".format(issuer1_spx.path))
+    if leaf_spx:
+        inputs.append(leaf_spx)
+        args.append("--leaf-spx-key={}".format(leaf_spx.path))
+    if ctx.attr.spx_domain:
+        args.append("--spx-domain={}".format(ctx.attr.spx_domain))
 
     for spec in ctx.attr.set_cert_type:
         args.append("--set-cert-type={}".format(spec))
     for spec in ctx.attr.set_issuer_key_id:
         args.append("--set-issuer-key-id={}".format(spec))
+    for spec in ctx.attr.set_delegate_key_alg:
+        args.append("--set-delegate-key-alg={}".format(spec))
     for spec in ctx.attr.set_target_id:
         args.append("--set-target-id={}".format(spec))
     for spec in ctx.attr.set_min_secver:
@@ -106,6 +123,8 @@ def _mutate_bl0_delegated_image_impl(ctx):
         args.append("--copy-manifest-sig-to-cert0")
     if ctx.attr.copy_cert0_sig_to_manifest:
         args.append("--copy-cert0-sig-to-manifest")
+    if ctx.attr.strip_dlgs:
+        args.append("--strip-dlgs")
 
     ctx.actions.run(
         outputs = [out],
@@ -133,8 +152,22 @@ _mutate_bl0_delegated_image = rule(
             providers = [[KeySetInfo], [DefaultInfo]],
             allow_files = True,
         ),
+        "issuer0_spx_key": attr.label_keyed_string_dict(
+            providers = [[KeySetInfo], [DefaultInfo]],
+            allow_files = True,
+        ),
+        "issuer1_spx_key": attr.label_keyed_string_dict(
+            providers = [[KeySetInfo], [DefaultInfo]],
+            allow_files = True,
+        ),
+        "leaf_spx_key": attr.label_keyed_string_dict(
+            providers = [[KeySetInfo], [DefaultInfo]],
+            allow_files = True,
+        ),
+        "spx_domain": attr.string(),
         "set_cert_type": attr.string_list(),
         "set_issuer_key_id": attr.string_list(),
+        "set_delegate_key_alg": attr.string_list(),
         "set_target_id": attr.string_list(),
         "set_min_secver": attr.string_list(),
         "set_max_secver": attr.string_list(),
@@ -157,6 +190,7 @@ _mutate_bl0_delegated_image = rule(
         "set_manifest_selector_bits": attr.string(),
         "copy_manifest_sig_to_cert0": attr.bool(default = False),
         "copy_cert0_sig_to_manifest": attr.bool(default = False),
+        "strip_dlgs": attr.bool(default = False),
         "_mutator": attr.label(
             default = Label("//sw/device/silicon_creator/rom_ext/e2e/delegation:mutate_bl0_delegated_image_tool"),
             executable = True,

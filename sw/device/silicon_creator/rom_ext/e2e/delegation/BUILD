@@ -1276,3 +1276,149 @@ test_suite(
     name = "fpga04_issuer_key_id_suite",
     tests = [":" + t["name"] for t in _FPGA04_TESTS],
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-05: Hybrid-to-ECDSA Downgrade Attack Tests (3 Sub-Cases)
+# ---------------------------------------------------------------------------
+
+# Reusable Hybrid SPX Pure & Prehash signed BL0 binaries (with CHECK_KEYMGR_CDI1=1
+# so FPGA-06, FPGA-07, and FPGA-13 can reuse them directly).
+opentitan_binary(
+    name = "bin_bl0_tier1_hybrid_spx_pure",
+    testonly = True,
+    srcs = ["rom_ext_delegation_e2e_test.c"],
+    defines = [
+        "EXPECTED_ROM_EXT_SLOT=kBootSlotA",
+        "EXPECTED_ROM_DELEGATION_DEPTH=0u",
+        "EXPECTED_BL0_SLOT=kBootSlotA",
+        "CHECK_KEYMGR_CDI1=1",
+        "CHECK_DEBUG_LOCKED=0",
+        "BOOT_SVC_DENIAL_MODE=0",
+    ],
+    ecdsa_key = _BL0_LEAF_ECDSA,
+    exec_env = [
+        "//hw/top_earlgrey:fpga_cw340_rom_ext",
+    ],
+    linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_owner_slot_a",
+    manifest = ":manifest_bl0_tier1_hybrid_spx_pure",
+    spx_key = _BL0_LEAF_SPX_PURE,
+    deps = _COMMON_DEPS,
+)
+
+filegroup(
+    name = "bin_bl0_tier1_hybrid_spx_pure_signed_bin",
+    testonly = True,
+    srcs = [":bin_bl0_tier1_hybrid_spx_pure"],
+    output_group = "fpga_cw340_rom_ext_signed_bin",
+)
+
+opentitan_binary(
+    name = "bin_bl0_tier2_hybrid_spx_prehash",
+    testonly = True,
+    srcs = ["rom_ext_delegation_e2e_test.c"],
+    defines = [
+        "EXPECTED_ROM_EXT_SLOT=kBootSlotA",
+        "EXPECTED_ROM_DELEGATION_DEPTH=0u",
+        "EXPECTED_BL0_SLOT=kBootSlotA",
+        "CHECK_KEYMGR_CDI1=1",
+        "CHECK_DEBUG_LOCKED=0",
+        "BOOT_SVC_DENIAL_MODE=0",
+    ],
+    ecdsa_key = _BL0_PREHASH_LEAF_ECDSA,
+    exec_env = [
+        "//hw/top_earlgrey:fpga_cw340_rom_ext",
+    ],
+    linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_owner_slot_a",
+    manifest = ":manifest_bl0_tier2_hybrid_spx_prehash",
+    spx_key = _BL0_PREHASH_LEAF_SPX,
+    deps = _COMMON_DEPS,
+)
+
+filegroup(
+    name = "bin_bl0_tier2_hybrid_spx_prehash_signed_bin",
+    testonly = True,
+    srcs = [":bin_bl0_tier2_hybrid_spx_prehash"],
+    output_group = "fpga_cw340_rom_ext_signed_bin",
+)
+
+# (1) Hybrid Root (`app_prod_0`, HybridSpxPure) with `certs[0].delegate_key_alg`
+# downgraded to `EcdsaP256` -> `kErrorDelegationBadAlgorithm` (0x0c444c03).
+mutate_bl0_delegated_image(
+    name = "img_fpga05_hybrid_root_ecdsa_cert1",
+    src = ":bin_bl0_tier1_hybrid_spx_pure_signed_bin",
+    issuer0_key = _OWNER_ROOT_PROD_ECDSA,
+    issuer0_spx_key = _OWNER_ROOT_PROD_SPX,
+    leaf_key = _BL0_LEAF_ECDSA,
+    leaf_spx_key = _BL0_LEAF_SPX_PURE,
+    set_delegate_key_alg = ["0:{}".format(hex(CONST.DELEGATION.KEY_ALG.ECDSA_P256))],
+    spx_domain = "Pure",
+)
+
+# (2) Hybrid Cert 1 (`HybridSpxPrehash`) with `certs[1].delegate_key_alg`
+# downgraded to `EcdsaP256` -> `kErrorDelegationBadPolicySubsetting` (0x03444c03).
+mutate_bl0_delegated_image(
+    name = "img_fpga05_hybrid_cert1_ecdsa_cert2",
+    src = ":bin_bl0_tier2_hybrid_spx_prehash_signed_bin",
+    issuer0_key = _OWNER_ROOT_DEV_ECDSA,
+    issuer0_spx_key = _OWNER_ROOT_DEV_SPX,
+    issuer1_key = _BL0_PREHASH_INTERM_ECDSA,
+    issuer1_spx_key = _BL0_PREHASH_INTERM_SPX,
+    leaf_key = _BL0_PREHASH_LEAF_ECDSA,
+    leaf_spx_key = _BL0_PREHASH_LEAF_SPX,
+    set_delegate_key_alg = ["1:{}".format(hex(CONST.DELEGATION.KEY_ALG.ECDSA_P256))],
+    spx_domain = "PreHashedSha256",
+)
+
+# (3) Hybrid Root + Hybrid Cert 1 (`HybridSpxPure`) with `entries[9]` (`DLGS`)
+# stripped -> `kErrorManifestBadExtension` (0x044d410d).
+mutate_bl0_delegated_image(
+    name = "img_fpga05_hybrid_missing_dlgs_entries9",
+    src = ":bin_bl0_tier1_hybrid_spx_pure_signed_bin",
+    leaf_key = _BL0_LEAF_ECDSA,
+    leaf_spx_key = _BL0_LEAF_SPX_PURE,
+    spx_domain = "Pure",
+    strip_dlgs = True,
+)
+
+_FPGA05_TESTS = [
+    {
+        "name": "fpga05_hybrid_root_ecdsa_cert1",
+        "bin": ":img_fpga05_hybrid_root_ecdsa_cert1",
+        "bfv": CONST.BFV.DELEGATION.BAD_ALGORITHM,
+    },
+    {
+        "name": "fpga05_hybrid_cert1_ecdsa_cert2",
+        "bin": ":img_fpga05_hybrid_cert1_ecdsa_cert2",
+        "bfv": CONST.BFV.DELEGATION.BAD_POLICY_SUBSETTING,
+    },
+    {
+        "name": "fpga05_hybrid_missing_dlgs_entries9",
+        "bin": ":img_fpga05_hybrid_missing_dlgs_entries9",
+        "bfv": CONST.BFV.MANIFEST.BAD_EXTENSION,
+    },
+]
+
+[
+    opentitan_test(
+        name = t["name"],
+        exec_env = {
+            "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+        },
+        fpga = fpga_params(
+            assemble = "{rom_ext}@{rom_ext_slot_a} {slot_a}@{owner_slot_a}",
+            binaries = {
+                t["bin"]: "slot_a",
+            },
+            exit_failure = "PASS|FAIL|FAULT|BFV:.{8}",
+            exit_success = "BFV:{}".format(hex_digits(t["bfv"])),
+            rom_ext = _ROM_EXT_DELEGATION,
+            testopt_clear_before_test = "True",
+        ),
+    )
+    for t in _FPGA05_TESTS
+]
+
+test_suite(
+    name = "fpga05_hybrid_downgrade_suite",
+    tests = [":" + t["name"] for t in _FPGA05_TESTS],
+)

@@ -29,11 +29,26 @@ MANIFEST_LENGTH_OFF = 832
 MANIFEST_VERSION_MAJOR_OFF = 836
 MANIFEST_SECVER_OFF = 844
 MANIFEST_EXT_TABLE_OFF = 904
+MANIFEST_EXT_SPX_SIG_IDX = 1
+MANIFEST_EXT_SPX_SIG_ENTRY_OFF = (
+    MANIFEST_EXT_TABLE_OFF + MANIFEST_EXT_SPX_SIG_IDX * 8
+)
 MANIFEST_EXT_DLGC_IDX = 8
 MANIFEST_EXT_DLGC_ENTRY_OFF = MANIFEST_EXT_TABLE_OFF + MANIFEST_EXT_DLGC_IDX * 8
+MANIFEST_EXT_DLGS_IDX = 9
+MANIFEST_EXT_DLGS_ENTRY_OFF = MANIFEST_EXT_TABLE_OFF + MANIFEST_EXT_DLGS_IDX * 8
 
+EXT_ID_SPX_SIG = 0xad77f84a
 EXT_ID_DLGC = 0xcb49a2b1
 EXT_NAME_DLGC = b"DLGC"
+EXT_ID_DLGS = 0xb6ea8a5c
+EXT_NAME_DLGS = b"DLGS"
+
+SPX_SIG_HEADER_SIZE = 8
+SPX_KEY_SIZE = 32
+SPX_SIG_SIZE = 7856
+DLGS_HEADER_SIZE = 12
+DLGS_ENTRY_SIZE = SPX_KEY_SIZE + SPX_SIG_SIZE
 
 DLGC_HEADER_SIZE = 12
 CERT_SIZE = 252
@@ -42,6 +57,7 @@ CERT_SIG_SIZE = 64
 
 CERT_OFF_CERT_TYPE = 0
 CERT_OFF_ISSUER_KEY_ID = 8
+CERT_OFF_DELEGATE_KEY_ALG = 12
 CERT_OFF_TARGET_ID = 80
 CERT_OFF_MIN_SECVER = 84
 CERT_OFF_MAX_SECVER = 88
@@ -112,6 +128,40 @@ def sign_digest(opentitantool: str, key_path: str, digest_bytes: bytes,
     return sig
 
 
+def sign_spx(opentitantool: str, key_path: str, msg_bytes: bytes, domain: str,
+             tmpdir: str, tag: str) -> bytes:
+    if domain not in ("Pure", "PreHashedSha256"):
+        raise ValueError(f"Unsupported SPX domain: {domain!r}")
+    payload = (
+        hashlib.sha256(msg_bytes).digest()
+        if domain == "PreHashedSha256"
+        else msg_bytes
+    )
+    msg_path = os.path.join(tmpdir, f"{tag}.spx.msg.bin")
+    sig_path = os.path.join(tmpdir, f"{tag}.spx.sig.bin")
+    with open(msg_path, "wb") as f:
+        f.write(payload)
+    subprocess.run(
+        [
+            opentitantool,
+            "--rcfile=",
+            "--quiet",
+            "spx",
+            "sign",
+            f"--domain={domain}",
+            f"--output={sig_path}",
+            msg_path,
+            key_path,
+        ],
+        check=True,
+    )
+    with open(sig_path, "rb") as f:
+        sig = f.read()
+    assert len(sig) == SPX_SIG_SIZE, f"Unexpected SPX sig length {len(sig)}"
+    assert any(b != 0 for b in sig), "Refusing to write all-zero SPX signature"
+    return sig
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--opentitantool", required=True)
@@ -120,8 +170,15 @@ def main() -> None:
     parser.add_argument("--issuer0-key", default=None)
     parser.add_argument("--issuer1-key", default=None)
     parser.add_argument("--leaf-key", default=None)
+    parser.add_argument("--issuer0-spx-key", default=None)
+    parser.add_argument("--issuer1-spx-key", default=None)
+    parser.add_argument("--leaf-spx-key", default=None)
+    parser.add_argument("--spx-domain",
+                        choices=["Pure", "PreHashedSha256"],
+                        default=None)
     parser.add_argument("--set-cert-type", action="append", default=[])
     parser.add_argument("--set-issuer-key-id", action="append", default=[])
+    parser.add_argument("--set-delegate-key-alg", action="append", default=[])
     parser.add_argument("--set-target-id", action="append", default=[])
     parser.add_argument("--set-min-secver", action="append", default=[])
     parser.add_argument("--set-max-secver", action="append", default=[])
@@ -141,6 +198,7 @@ def main() -> None:
     parser.add_argument("--set-manifest-selector-bits", default=None)
     parser.add_argument("--copy-manifest-sig-to-cert0", action="store_true")
     parser.add_argument("--copy-cert0-sig-to-manifest", action="store_true")
+    parser.add_argument("--strip-dlgs", action="store_true")
     args = parser.parse_args()
 
     with open(args.input, "rb") as f:
@@ -192,10 +250,37 @@ def main() -> None:
                          signed_region_end)
         struct.pack_into("<I", data, MANIFEST_LENGTH_OFF, manifest_length)
 
+    ext9_id, dlgs_off = struct.unpack_from("<II", data,
+                                           MANIFEST_EXT_DLGS_ENTRY_OFF)
+    has_dlgs = ext9_id == EXT_ID_DLGS and dlgs_off != 0
+    if has_dlgs:
+        spx_hdr_id, spx_hdr_name, spx_cert_count = struct.unpack_from(
+            "<I4sI", data, dlgs_off
+        )
+        if spx_hdr_id != EXT_ID_DLGS or spx_hdr_name != EXT_NAME_DLGS:
+            raise ValueError(
+                f"Malformed DLGS header at 0x{dlgs_off:x}: id=0x{spx_hdr_id:08x}, name={spx_hdr_name!r}"
+            )
+        if spx_cert_count != cert_count:
+            raise ValueError(
+                f"DLGS cert_count ({spx_cert_count}) != DLGC cert_count ({cert_count})"
+            )
+
+    if args.strip_dlgs:
+        struct.pack_into("<II", data, MANIFEST_EXT_DLGS_ENTRY_OFF, 0, 0)
+        has_dlgs = False
+
     def cert_off(tier: int) -> int:
         if tier < 0 or tier >= cert_count:
             raise ValueError(f"Tier {tier} out of range for cert_count={cert_count}")
         return dlgc_off + DLGC_HEADER_SIZE + tier * CERT_SIZE
+
+    def dlgs_entry_off(tier: int) -> int:
+        if not has_dlgs:
+            raise ValueError("Input image has no DLGS container in entries[9]")
+        if tier < 0 or tier >= cert_count:
+            raise ValueError(f"Tier {tier} out of range for DLGS cert_count={cert_count}")
+        return dlgs_off + DLGS_HEADER_SIZE + tier * DLGS_ENTRY_SIZE
 
     for spec in args.set_cert_type:
         tier, val = parse_tier_val(spec)
@@ -204,6 +289,10 @@ def main() -> None:
     for spec in args.set_issuer_key_id:
         tier, val = parse_tier_val(spec)
         struct.pack_into("<I", data, cert_off(tier) + CERT_OFF_ISSUER_KEY_ID, val)
+
+    for spec in args.set_delegate_key_alg:
+        tier, val = parse_tier_val(spec)
+        struct.pack_into("<I", data, cert_off(tier) + CERT_OFF_DELEGATE_KEY_ALG, val)
 
     for spec in args.set_target_id:
         tier, val = parse_tier_val(spec)
@@ -246,6 +335,7 @@ def main() -> None:
         args.patch_cert0_type_no_resign is not None
         or args.patch_cert0_issuer_id_from_key is not None
         or args.copy_manifest_sig_to_cert0
+        or args.strip_dlgs
         or not has_dlgc
     )
 
@@ -253,12 +343,24 @@ def main() -> None:
         if not args.no_resign and not skip_cert_resign:
             if not args.issuer0_key:
                 raise ValueError("--issuer0-key is required when re-signing certs")
-            # Re-sign Tier 1 (`certs[0]`) with real Tier-0 Root private key.
+            # Re-sign Tier 1 (`certs[0]`) with real Tier-0 Root private key(s).
             c0 = cert_off(0)
-            pre0 = PREIMAGE_PREFIX + bytes(data[c0:c0 + CERT_SIGNED_AREA_SIZE])
+            spx_pk0 = (
+                bytes(data[dlgs_entry_off(0):dlgs_entry_off(0) + SPX_KEY_SIZE])
+                if has_dlgs
+                else b""
+            )
+            pre0 = PREIMAGE_PREFIX + bytes(data[c0:c0 + CERT_SIGNED_AREA_SIZE]) + spx_pk0
             sig0 = sign_digest(args.opentitantool, args.issuer0_key,
                                hashlib.sha256(pre0).digest(), tmpdir, "tier0")
             data[c0 + CERT_OFF_ISSUER_SIG:c0 + CERT_SIZE] = sig0
+            if has_dlgs and args.issuer0_spx_key:
+                if not args.spx_domain:
+                    raise ValueError("--spx-domain is required when re-signing SPX")
+                spx_sig0 = sign_spx(args.opentitantool, args.issuer0_spx_key,
+                                    pre0, args.spx_domain, tmpdir, "tier0")
+                e0 = dlgs_entry_off(0)
+                data[e0 + SPX_KEY_SIZE:e0 + DLGS_ENTRY_SIZE] = spx_sig0
 
             # Re-sign Tier 2 (`certs[1]`) chained to `SHA256_BE(certs[0])`,
             # unless `--resign-cert0-only` leaves `certs[1]` untouched.
@@ -266,14 +368,26 @@ def main() -> None:
                 if not args.issuer1_key:
                     raise ValueError("--issuer1-key is required for depth-2 images")
                 c1 = cert_off(1)
+                spx_pk1 = (
+                    bytes(data[dlgs_entry_off(1):dlgs_entry_off(1) + SPX_KEY_SIZE])
+                    if has_dlgs
+                    else b""
+                )
                 parent_hash = hashlib.sha256(
                     bytes(data[c0:c0 + CERT_SIZE])
                 ).digest()
                 pre1 = (PREIMAGE_PREFIX + parent_hash +
-                        bytes(data[c1:c1 + CERT_SIGNED_AREA_SIZE]))
+                        bytes(data[c1:c1 + CERT_SIGNED_AREA_SIZE]) + spx_pk1)
                 sig1 = sign_digest(args.opentitantool, args.issuer1_key,
                                    hashlib.sha256(pre1).digest(), tmpdir, "tier1")
                 data[c1 + CERT_OFF_ISSUER_SIG:c1 + CERT_SIZE] = sig1
+                if has_dlgs and args.issuer1_spx_key:
+                    if not args.spx_domain:
+                        raise ValueError("--spx-domain is required when re-signing SPX")
+                    spx_sig1 = sign_spx(args.opentitantool, args.issuer1_spx_key,
+                                        pre1, args.spx_domain, tmpdir, "tier1")
+                    e1 = dlgs_entry_off(1)
+                    data[e1 + SPX_KEY_SIZE:e1 + DLGS_ENTRY_SIZE] = spx_sig1
 
         if args.copy_manifest_sig_to_cert0:
             if not args.sig_src:
@@ -333,14 +447,32 @@ def main() -> None:
                 raise ValueError(
                     f"Expected selector_bits == 0 for negative test image, got 0x{selector_bits:08x}"
                 )
-            payload_digest = hashlib.sha256(
-                bytes(data[MANIFEST_USAGE_CONSTRAINTS_OFF:signed_region_end])
-            ).digest()
+            signed_region = bytes(
+                data[MANIFEST_USAGE_CONSTRAINTS_OFF:signed_region_end]
+            )
+            payload_digest = hashlib.sha256(signed_region).digest()
             payload_sig = sign_digest(args.opentitantool, args.leaf_key,
                                       payload_digest, tmpdir, "payload")
             data[MANIFEST_ECDSA_SIG_OFF:MANIFEST_ECDSA_SIG_OFF + CERT_SIG_SIZE] = (
                 payload_sig
             )
+            if args.leaf_spx_key:
+                if not args.spx_domain:
+                    raise ValueError("--spx-domain is required with --leaf-spx-key")
+                ext1_id, spx_sig_off = struct.unpack_from(
+                    "<II", data, MANIFEST_EXT_SPX_SIG_ENTRY_OFF
+                )
+                if ext1_id != EXT_ID_SPX_SIG or spx_sig_off == 0:
+                    raise ValueError(
+                        f"Input image missing spx_signature in entries[1] "
+                        f"(id=0x{ext1_id:08x}, off=0x{spx_sig_off:x})"
+                    )
+                payload_spx_sig = sign_spx(
+                    args.opentitantool, args.leaf_spx_key, signed_region,
+                    args.spx_domain, tmpdir, "payload"
+                )
+                sig_start = spx_sig_off + SPX_SIG_HEADER_SIZE
+                data[sig_start:sig_start + SPX_SIG_SIZE] = payload_spx_sig
 
     with open(args.output, "wb") as f:
         f.write(data)
