@@ -33,12 +33,17 @@ def _mutate_bl0_delegated_image_impl(ctx):
         "patch_cert0_issuer_id_from_key",
     )
 
-    patch_cert0_no_resign = bool(ctx.attr.patch_cert0_type_no_resign) or bool(patch_issuer_key)
+    skip_cert_resign = (
+        bool(ctx.attr.patch_cert0_type_no_resign) or
+        bool(patch_issuer_key) or
+        ctx.attr.copy_manifest_sig_to_cert0 or
+        ctx.attr.allow_no_dlgc
+    )
     if not ctx.attr.no_resign:
         if not leaf:
             fail("leaf_key is required unless no_resign = True")
-        if not patch_cert0_no_resign and not issuer0:
-            fail("issuer0_key is required unless no_resign = True or patching cert0 without re-sign")
+        if not skip_cert_resign and not issuer0:
+            fail("issuer0_key is required unless no_resign = True or cert re-signing is skipped")
 
     out = ctx.actions.declare_file("{}.signed.bin".format(ctx.attr.name))
     inputs = [ctx.file.src]
@@ -88,6 +93,17 @@ def _mutate_bl0_delegated_image_impl(ctx):
         args.append("--resign-cert0-only")
     if ctx.attr.no_resign:
         args.append("--no-resign")
+    if ctx.file.sig_src:
+        inputs.append(ctx.file.sig_src)
+        args.append("--sig-src={}".format(ctx.file.sig_src.path))
+    if ctx.attr.allow_no_dlgc:
+        args.append("--allow-no-dlgc")
+    if ctx.attr.set_manifest_selector_bits:
+        args.append("--set-manifest-selector-bits={}".format(ctx.attr.set_manifest_selector_bits))
+    if ctx.attr.copy_manifest_sig_to_cert0:
+        args.append("--copy-manifest-sig-to-cert0")
+    if ctx.attr.copy_cert0_sig_to_manifest:
+        args.append("--copy-cert0-sig-to-manifest")
 
     ctx.actions.run(
         outputs = [out],
@@ -133,6 +149,11 @@ _mutate_bl0_delegated_image = rule(
         ),
         "resign_cert0_only": attr.bool(default = False),
         "no_resign": attr.bool(default = False),
+        "sig_src": attr.label(allow_single_file = True),
+        "allow_no_dlgc": attr.bool(default = False),
+        "set_manifest_selector_bits": attr.string(),
+        "copy_manifest_sig_to_cert0": attr.bool(default = False),
+        "copy_cert0_sig_to_manifest": attr.bool(default = False),
         "_mutator": attr.label(
             default = Label("//sw/device/silicon_creator/rom_ext/e2e/delegation:mutate_bl0_delegated_image_tool"),
             executable = True,

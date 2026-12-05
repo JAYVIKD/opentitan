@@ -135,6 +135,11 @@ def main() -> None:
     parser.add_argument("--patch-cert0-issuer-id-from-key", default=None)
     parser.add_argument("--resign-cert0-only", action="store_true")
     parser.add_argument("--no-resign", action="store_true")
+    parser.add_argument("--sig-src", default=None)
+    parser.add_argument("--allow-no-dlgc", action="store_true")
+    parser.add_argument("--set-manifest-selector-bits", default=None)
+    parser.add_argument("--copy-manifest-sig-to-cert0", action="store_true")
+    parser.add_argument("--copy-cert0-sig-to-manifest", action="store_true")
     args = parser.parse_args()
 
     with open(args.input, "rb") as f:
@@ -145,18 +150,21 @@ def main() -> None:
     manifest_length = struct.unpack_from("<I", data, MANIFEST_LENGTH_OFF)[0]
     ext_id, dlgc_off = struct.unpack_from("<II", data,
                                           MANIFEST_EXT_DLGC_ENTRY_OFF)
-    if ext_id != EXT_ID_DLGC or dlgc_off == 0:
-        raise ValueError(
-            f"Input image missing DLGC in entries[8] (id=0x{ext_id:08x}, off=0x{dlgc_off:x})"
-        )
-
-    hdr_id, hdr_name, cert_count = struct.unpack_from("<I4sI", data, dlgc_off)
-    if hdr_id != EXT_ID_DLGC or hdr_name != EXT_NAME_DLGC:
-        raise ValueError(
-            f"Malformed DLGC header at 0x{dlgc_off:x}: id=0x{hdr_id:08x}, name={hdr_name!r}"
-        )
-    if cert_count not in (1, 2):
-        raise ValueError(f"Unsupported DLGC cert_count={cert_count}")
+    has_dlgc = ext_id == EXT_ID_DLGC and dlgc_off != 0
+    if not has_dlgc:
+        if not args.allow_no_dlgc:
+            raise ValueError(
+                f"Input image missing DLGC in entries[8] (id=0x{ext_id:08x}, off=0x{dlgc_off:x})"
+            )
+        cert_count = 0
+    else:
+        hdr_id, hdr_name, cert_count = struct.unpack_from("<I4sI", data, dlgc_off)
+        if hdr_id != EXT_ID_DLGC or hdr_name != EXT_NAME_DLGC:
+            raise ValueError(
+                f"Malformed DLGC header at 0x{dlgc_off:x}: id=0x{hdr_id:08x}, name={hdr_name!r}"
+            )
+        if cert_count not in (1, 2):
+            raise ValueError(f"Unsupported DLGC cert_count={cert_count}")
 
     if args.strip_tier is not None:
         if cert_count != 2:
@@ -225,13 +233,19 @@ def main() -> None:
         struct.pack_into("<I", data, MANIFEST_VERSION_MAJOR_OFF,
                          int(args.set_manifest_version_major, 0))
 
-    patch_cert0_no_resign = (
+    if args.set_manifest_selector_bits is not None:
+        struct.pack_into("<I", data, MANIFEST_USAGE_CONSTRAINTS_OFF,
+                         int(args.set_manifest_selector_bits, 0))
+
+    skip_cert_resign = (
         args.patch_cert0_type_no_resign is not None
         or args.patch_cert0_issuer_id_from_key is not None
+        or args.copy_manifest_sig_to_cert0
+        or not has_dlgc
     )
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        if not args.no_resign and not patch_cert0_no_resign:
+        if not args.no_resign and not skip_cert_resign:
             if not args.issuer0_key:
                 raise ValueError("--issuer0-key is required when re-signing certs")
             # Re-sign Tier 1 (`certs[0]`) with real Tier-0 Root private key.
@@ -255,6 +269,33 @@ def main() -> None:
                 sig1 = sign_digest(args.opentitantool, args.issuer1_key,
                                    hashlib.sha256(pre1).digest(), tmpdir, "tier1")
                 data[c1 + CERT_OFF_ISSUER_SIG:c1 + CERT_SIZE] = sig1
+
+        if args.copy_manifest_sig_to_cert0:
+            if not args.sig_src:
+                raise ValueError("--sig-src is required with --copy-manifest-sig-to-cert0")
+            with open(args.sig_src, "rb") as f:
+                src_bytes = f.read()
+            donor_sig = src_bytes[MANIFEST_ECDSA_SIG_OFF:MANIFEST_ECDSA_SIG_OFF + CERT_SIG_SIZE]
+            if len(donor_sig) != CERT_SIG_SIZE or not any(b != 0 for b in donor_sig):
+                raise ValueError("Donor manifest ECDSA signature is missing or all-zero")
+            c0 = cert_off(0)
+            data[c0 + CERT_OFF_ISSUER_SIG:c0 + CERT_SIZE] = donor_sig
+
+        if args.copy_cert0_sig_to_manifest:
+            if not args.sig_src:
+                raise ValueError("--sig-src is required with --copy-cert0-sig-to-manifest")
+            with open(args.sig_src, "rb") as f:
+                src_bytes = f.read()
+            src_ext_id, src_dlgc_off = struct.unpack_from(
+                "<II", src_bytes, MANIFEST_EXT_DLGC_ENTRY_OFF
+            )
+            if src_ext_id != EXT_ID_DLGC or src_dlgc_off == 0:
+                raise ValueError("Donor --sig-src image is missing DLGC in entries[8]")
+            src_c0 = src_dlgc_off + DLGC_HEADER_SIZE
+            donor_sig = src_bytes[src_c0 + CERT_OFF_ISSUER_SIG:src_c0 + CERT_SIZE]
+            if len(donor_sig) != CERT_SIG_SIZE or not any(b != 0 for b in donor_sig):
+                raise ValueError("Donor certs[0] ECDSA signature is missing or all-zero")
+            data[MANIFEST_ECDSA_SIG_OFF:MANIFEST_ECDSA_SIG_OFF + CERT_SIG_SIZE] = donor_sig
 
         if args.patch_cert0_type_no_resign is not None:
             struct.pack_into("<I", data, cert_off(0) + CERT_OFF_CERT_TYPE,
@@ -283,7 +324,7 @@ def main() -> None:
             # leaf private key over `usage_constraints || digest_region`.
             selector_bits = struct.unpack_from("<I", data,
                                                MANIFEST_USAGE_CONSTRAINTS_OFF)[0]
-            if selector_bits != 0:
+            if selector_bits != 0 and args.set_manifest_selector_bits is None:
                 raise ValueError(
                     f"Expected selector_bits == 0 for negative test image, got 0x{selector_bits:08x}"
                 )

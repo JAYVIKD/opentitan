@@ -1102,3 +1102,113 @@ opentitan_test(
         testopt_clear_before_test = "True",
     ),
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-03: Cross-Protocol Domain Separation Tests (3 Sub-Cases)
+# ---------------------------------------------------------------------------
+
+# Direct-signed BL0 baseline binary (signed by `_OWNER_ROOT_PROD_ECDSA` with
+# `CHECK_KEYMGR_CDI1=1`, also reusable in FPGA-12 sealing continuity tests).
+opentitan_binary(
+    name = "bin_bl0_direct_baseline",
+    testonly = True,
+    srcs = ["rom_ext_delegation_e2e_test.c"],
+    defines = [
+        "EXPECTED_ROM_EXT_SLOT=kBootSlotA",
+        "EXPECTED_ROM_DELEGATION_DEPTH=0u",
+        "EXPECTED_BL0_SLOT=kBootSlotA",
+        "CHECK_KEYMGR_CDI1=1",
+        "CHECK_DEBUG_LOCKED=0",
+        "BOOT_SVC_DENIAL_MODE=0",
+    ],
+    ecdsa_key = _OWNER_ROOT_PROD_ECDSA,
+    exec_env = [
+        "//hw/top_earlgrey:fpga_cw340_rom_ext",
+    ],
+    linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_owner_slot_a",
+    manifest = ":manifest_bl0_direct_baseline",
+    deps = _COMMON_DEPS,
+)
+
+filegroup(
+    name = "bin_bl0_direct_baseline_signed_bin",
+    testonly = True,
+    srcs = [":bin_bl0_direct_baseline"],
+    output_group = "fpga_cw340_rom_ext_signed_bin",
+)
+
+# (a) Direct Boot manifest with `selector_bits = 0x442d544f` (ASCII "OT-D",
+# non-zero bits 11..31) -> `manifest_check` rejects with `BAD_CONSTRAINT`.
+mutate_bl0_delegated_image(
+    name = "img_fpga03_manifest_selector_bits_ot_dlgc_prefix",
+    src = ":bin_bl0_direct_baseline_signed_bin",
+    allow_no_dlgc = True,
+    no_resign = True,
+    set_manifest_selector_bits = "0x442d544f",
+)
+
+# (b) Replay genuine Root-signed Direct Boot `manifest.ecdsa_signature` into
+# `certs[0].issuer_signature` (same Root Key `_OWNER_ROOT_PROD_ECDSA`), keeping
+# outer BL0 payload validly signed by `_BL0_LEAF_ECDSA` -> `BAD_SIGNATURE`.
+mutate_bl0_delegated_image(
+    name = "img_fpga03_replay_manifest_sig_as_dlgc",
+    src = ":bin_bl0_tier1_prod_slot_a_signed_bin",
+    copy_manifest_sig_to_cert0 = True,
+    leaf_key = _BL0_LEAF_ECDSA,
+    sig_src = ":bin_bl0_direct_baseline_signed_bin",
+)
+
+# (c) Replay genuine Root-signed `certs[0].issuer_signature` into Direct Boot
+# `manifest.ecdsa_signature` (same Root Key `_OWNER_ROOT_PROD_ECDSA`) ->
+# `BAD_ECDSA_SIGNATURE`.
+mutate_bl0_delegated_image(
+    name = "img_fpga03_replay_dlgc_sig_as_manifest",
+    src = ":bin_bl0_direct_baseline_signed_bin",
+    allow_no_dlgc = True,
+    copy_cert0_sig_to_manifest = True,
+    no_resign = True,
+    sig_src = ":bin_bl0_tier1_prod_slot_a_signed_bin",
+)
+
+_FPGA03_TESTS = [
+    {
+        "name": "fpga03_manifest_selector_bits_ot_dlgc_prefix",
+        "bin": ":img_fpga03_manifest_selector_bits_ot_dlgc_prefix",
+        "bfv": CONST.BFV.DELEGATION.BAD_CONSTRAINT,
+    },
+    {
+        "name": "fpga03_replay_manifest_sig_as_dlgc",
+        "bin": ":img_fpga03_replay_manifest_sig_as_dlgc",
+        "bfv": CONST.BFV.DELEGATION.BAD_SIGNATURE,
+    },
+    {
+        "name": "fpga03_replay_dlgc_sig_as_manifest",
+        "bin": ":img_fpga03_replay_dlgc_sig_as_manifest",
+        "bfv": CONST.BFV.SIGVERIFY.BAD_ECDSA_SIGNATURE,
+    },
+]
+
+[
+    opentitan_test(
+        name = t["name"],
+        exec_env = {
+            "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+        },
+        fpga = fpga_params(
+            assemble = "{rom_ext}@{rom_ext_slot_a} {slot_a}@{owner_slot_a}",
+            binaries = {
+                t["bin"]: "slot_a",
+            },
+            exit_failure = "PASS|FAIL|FAULT|BFV:.{8}",
+            exit_success = "BFV:{}".format(hex_digits(t["bfv"])),
+            rom_ext = _ROM_EXT_DELEGATION,
+            testopt_clear_before_test = "True",
+        ),
+    )
+    for t in _FPGA03_TESTS
+]
+
+test_suite(
+    name = "fpga03_domain_separation_suite",
+    tests = [":" + t["name"] for t in _FPGA03_TESTS],
+)
