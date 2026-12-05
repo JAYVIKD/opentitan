@@ -3053,3 +3053,149 @@ opentitan_test(
         timeout = "moderate",
     ),
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-18: Ownership Transfer (`UnlockedAny` / `UnlockedEndorsed`) Invalidates
+#          Prior Owner's Delegates & Resets Counter
+# ---------------------------------------------------------------------------
+
+_OWNER1_ROOT_PROD_ECDSA = {"//sw/device/silicon_creator/lib/ownership/keys/dummy:ecdsa_keyset": "app_prod_0"}
+
+# Owner 0 (`fake:app_prod_0` -> `rom/dev_key_0`), SVN=2, `usage_constraint = 0x7800`.
+manifest(d = {
+    "name": "manifest_fpga18_owner0_dlg_svn2",
+    "address_translation": hex(CONST.HARDENED_TRUE),
+    "identifier": hex(CONST.OWNER),
+    "version_major": "1",
+    "version_minor": "0",
+    "security_version": "2",
+    "max_key_version": "1",
+    "binding_value": _SHARED_BINDING_VALUE,
+    "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+    "delegate_ecdsa_keys": [_BL0_LEAF_ECDSA],
+    "issuer_ecdsa_keys": [_OWNER_ROOT_PROD_ECDSA],
+    "delegation_chain": delegation_chain([
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "LEAF",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 5,
+            min_security_version = 0,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+    ]),
+})
+
+# Owner 1 (`dummy:app_prod_0` -> `rom/prod_key_1`), SVN=0!
+manifest(d = {
+    "name": "manifest_fpga18_owner1_dlg_svn0",
+    "address_translation": hex(CONST.HARDENED_TRUE),
+    "identifier": hex(CONST.OWNER),
+    "version_major": "1",
+    "version_minor": "0",
+    "security_version": "0",
+    "max_key_version": "1",
+    "binding_value": _SHARED_BINDING_VALUE,
+    "root_ecdsa_key": _OWNER1_ROOT_PROD_ECDSA,
+    "delegate_ecdsa_keys": [_BL0_INTERM_ECDSA],
+    "issuer_ecdsa_keys": [_OWNER1_ROOT_PROD_ECDSA],
+    "delegation_chain": delegation_chain([
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "LEAF",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 5,
+            min_security_version = 0,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+    ]),
+})
+
+_FPGA18_BINS = [
+    ("owner0_dlg_svn2", _BL0_LEAF_ECDSA),
+    ("owner1_dlg_svn0", _BL0_INTERM_ECDSA),
+]
+
+[
+    opentitan_binary(
+        name = "bin_fpga18_{}".format(name),
+        testonly = True,
+        srcs = ["rom_ext_delegation_e2e_test.c"],
+        defines = _VIRTUAL_AB_DEFINES,
+        ecdsa_key = sign_key,
+        exec_env = [
+            "//hw/top_earlgrey:fpga_cw340_rom_ext",
+        ],
+        linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_owner_slot_virtual",
+        manifest = ":manifest_fpga18_{}".format(name),
+        deps = _COMMON_DEPS,
+    )
+    for (name, sign_key) in _FPGA18_BINS
+]
+
+[
+    filegroup(
+        name = "bin_fpga18_{}_signed_bin".format(name),
+        testonly = True,
+        srcs = [":bin_fpga18_{}".format(name)],
+        output_group = "fpga_cw340_rom_ext_signed_bin",
+    )
+    for (name, _) in _FPGA18_BINS
+]
+
+[
+    opentitan_test(
+        name = "fpga18_ownership_transfer_{}".format(mode_suffix),
+        exec_env = {
+            "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+        },
+        fpga = fpga_params(
+            assemble = "{rom_ext}@{rom_ext_slot_a} {slot_a}@{owner_slot_a} {slot_a}@{owner_slot_b}",
+            binaries = {
+                ":bin_fpga18_owner0_dlg_svn2": "slot_a",
+            },
+            data = [
+                ":bin_fpga18_owner0_dlg_svn2_signed_bin",
+                ":bin_fpga18_owner1_dlg_svn0_signed_bin",
+                "//sw/device/silicon_creator/lib/ownership/keys/fake:unlock_key",
+                "//sw/device/silicon_creator/lib/ownership/keys/dummy:owner_key",
+                "//sw/device/silicon_creator/lib/ownership/keys/dummy:owner_key_pub",
+                "//sw/device/silicon_creator/lib/ownership/keys/dummy:activate_key",
+                "//sw/device/silicon_creator/lib/ownership/keys/dummy:unlock_key",
+                "//sw/device/silicon_creator/lib/ownership/keys/dummy:app_prod_ecdsa_pub",
+            ],
+            otp = _OTP_DELEGATION,
+            rom_ext = _ROM_EXT_DELEGATION,
+            test_cmd = """
+                --unlock-mode={unlock_mode}
+                --owner0-unlock-key=$(rootpath //sw/device/silicon_creator/lib/ownership/keys/fake:unlock_key)
+                --owner1-owner-key=$(rootpath //sw/device/silicon_creator/lib/ownership/keys/dummy:owner_key)
+                --owner1-owner-key-pub=$(rootpath //sw/device/silicon_creator/lib/ownership/keys/dummy:owner_key_pub)
+                --owner1-activate-key=$(rootpath //sw/device/silicon_creator/lib/ownership/keys/dummy:activate_key)
+                --owner1-unlock-key=$(rootpath //sw/device/silicon_creator/lib/ownership/keys/dummy:unlock_key)
+                --owner1-app-key-pub=$(rootpath //sw/device/silicon_creator/lib/ownership/keys/dummy:app_prod_ecdsa_pub)
+                --img-owner0-dlg-svn2=$(rootpath :bin_fpga18_owner0_dlg_svn2_signed_bin)
+                --img-owner1-dlg-svn0=$(rootpath :bin_fpga18_owner1_dlg_svn0_signed_bin)
+            """.format(unlock_mode = unlock_mode),
+            test_harness = "//sw/host/tests/rom_ext/delegation:ownership_transfer_delegation_test",
+            testopt_clear_before_test = "True",
+            timeout = "moderate",
+        ),
+    )
+    for (mode_suffix, unlock_mode) in [
+        ("any", "Any"),
+        ("endorsed", "Endorsed"),
+    ]
+]
+
+test_suite(
+    name = "fpga18_ownership_transfer_suite",
+    tests = [
+        ":fpga18_ownership_transfer_any",
+        ":fpga18_ownership_transfer_endorsed",
+    ],
+)
