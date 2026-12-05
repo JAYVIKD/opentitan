@@ -48,7 +48,10 @@ def _mutate_bl0_delegated_image_impl(ctx):
         bool(swap_dlgs_pk_key) or
         ctx.attr.allow_no_dlgc
     )
-    if not ctx.attr.no_resign:
+    if ctx.attr.resign_dlgs_only:
+        if not issuer0_spx or not ctx.attr.spx_domain:
+            fail("resign_dlgs_only requires issuer0_spx_key and spx_domain")
+    elif not ctx.attr.no_resign:
         if not leaf:
             fail("leaf_key is required unless no_resign = True")
         if (not skip_cert_resign or ctx.attr.resign_cert0_ecdsa_over_swapped_pk) and not issuer0:
@@ -146,6 +149,8 @@ def _mutate_bl0_delegated_image_impl(ctx):
         ))
     if ctx.attr.resign_cert0_ecdsa_over_swapped_pk:
         args.append("--resign-cert0-ecdsa-over-swapped-pk")
+    if ctx.attr.resign_dlgs_only:
+        args.append("--resign-dlgs-only")
 
     ctx.actions.run(
         outputs = [out],
@@ -221,6 +226,7 @@ _mutate_bl0_delegated_image = rule(
             allow_files = True,
         ),
         "resign_cert0_ecdsa_over_swapped_pk": attr.bool(default = False),
+        "resign_dlgs_only": attr.bool(default = False),
         "_mutator": attr.label(
             default = Label("//sw/device/silicon_creator/rom_ext/e2e/delegation:mutate_bl0_delegated_image_tool"),
             executable = True,

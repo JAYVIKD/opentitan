@@ -231,6 +231,7 @@ def main() -> None:
     parser.add_argument("--strip-dlgs", action="store_true")
     parser.add_argument("--swap-dlgs-pk", default=None)
     parser.add_argument("--resign-cert0-ecdsa-over-swapped-pk", action="store_true")
+    parser.add_argument("--resign-dlgs-only", action="store_true")
     args = parser.parse_args()
 
     with open(args.input, "rb") as f:
@@ -374,6 +375,40 @@ def main() -> None:
                 f"--swap-dlgs-pk key at {spx_key_path} matches existing DLGS.entries[{tier}] key"
             )
         data[e:e + SPX_KEY_SIZE] = new_pk
+
+    if args.resign_dlgs_only:
+        if not has_dlgs:
+            raise ValueError("--resign-dlgs-only requires DLGS in entries[9]")
+        if not args.issuer0_spx_key or not args.spx_domain:
+            raise ValueError(
+                "--resign-dlgs-only requires --issuer0-spx-key and --spx-domain"
+            )
+        orig_prefix = bytes(data[:signed_region_end])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            c0 = cert_off(0)
+            e0 = dlgs_entry_off(0)
+            spx_pk0 = bytes(data[e0:e0 + SPX_KEY_SIZE])
+            old_sig0 = bytes(data[e0 + SPX_KEY_SIZE:e0 + DLGS_ENTRY_SIZE])
+            pre0 = (
+                PREIMAGE_PREFIX
+                + bytes(data[c0:c0 + CERT_SIGNED_AREA_SIZE])
+                + spx_pk0
+            )
+            new_sig0 = sign_spx(
+                args.opentitantool, args.issuer0_spx_key, pre0,
+                args.spx_domain, tmpdir, "dlgs_only"
+            )
+            if new_sig0 == old_sig0:
+                raise ValueError(
+                    "Re-signed DLGS.entries[0].signature unexpectedly matched original bytes"
+                )
+            data[e0 + SPX_KEY_SIZE:e0 + DLGS_ENTRY_SIZE] = new_sig0
+        assert bytes(data[:signed_region_end]) == orig_prefix, (
+            "--resign-dlgs-only must leave [0..signed_region_end) byte-for-byte identical"
+        )
+        with open(args.output, "wb") as f:
+            f.write(data)
+        return
 
     skip_cert_resign = (
         args.patch_cert0_type_no_resign is not None

@@ -2221,3 +2221,111 @@ opentitan_test(
         testopt_clear_before_test = "True",
     ),
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-13: `DLGC` Included in BL0 Measurement / DICE CDI_1; `DLGS` Excluded
+# ---------------------------------------------------------------------------
+
+# Identical to `manifest_bl0_tier1_hybrid_spx_pure` except `expiration_epoch`
+# inside `DLGC` (`entries[8]`) is changed from `[0, 0]` to `[1, 0]`.
+manifest(d = {
+    "name": "manifest_fpga13_dlgc_changed",
+    "identifier": hex(CONST.OWNER),
+    "version_major": "1",
+    "version_minor": "0",
+    "security_version": "1",
+    "max_key_version": "1",
+    "binding_value": _SHARED_BINDING_VALUE,
+    "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+    "root_spx_key": _OWNER_ROOT_PROD_SPX,
+    "delegate_ecdsa_keys": [_BL0_LEAF_ECDSA],
+    "delegate_spx_keys": [_BL0_LEAF_SPX_PURE],
+    "issuer_ecdsa_keys": [_OWNER_ROOT_PROD_ECDSA],
+    "issuer_spx_keys": [_OWNER_ROOT_PROD_SPX],
+    "delegation_chain": delegation_chain([
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "LEAF",
+            delegate_key_alg = "HybridSpxPure",
+            expiration_epoch = [1, 0],
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 5,
+            min_security_version = 1,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+    ]),
+    "delegation_chain_spx": delegation_chain_spx([
+        delegation_spx_entry(),
+    ]),
+})
+
+opentitan_binary(
+    name = "bin_fpga13_dlgc_changed",
+    testonly = True,
+    srcs = ["rom_ext_delegation_e2e_test.c"],
+    defines = [
+        "EXPECTED_ROM_EXT_SLOT=kBootSlotA",
+        "EXPECTED_ROM_DELEGATION_DEPTH=0u",
+        "EXPECTED_BL0_SLOT=kBootSlotA",
+        "CHECK_KEYMGR_CDI1=1",
+        "CHECK_DEBUG_LOCKED=0",
+        "BOOT_SVC_DENIAL_MODE=0",
+    ],
+    ecdsa_key = _BL0_LEAF_ECDSA,
+    exec_env = [
+        "//hw/top_earlgrey:fpga_cw340_rom_ext",
+    ],
+    linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_owner_slot_a",
+    manifest = ":manifest_fpga13_dlgc_changed",
+    spx_key = _BL0_LEAF_SPX_PURE,
+    deps = _COMMON_DEPS,
+)
+
+filegroup(
+    name = "bin_fpga13_dlgc_changed_signed_bin",
+    testonly = True,
+    srcs = [":bin_fpga13_dlgc_changed"],
+    output_group = "fpga_cw340_rom_ext_signed_bin",
+)
+
+# Byte-for-byte identical `[0..signed_region_end)` to Image 0, with ONLY
+# `DLGS.entries[0].signature` (`entries[9]`) re-signed with fresh randomized
+# SPHINCS+ (mutator enforces new signature strictly differs from input).
+mutate_bl0_delegated_image(
+    name = "img_fpga13_dlgs_resigned",
+    src = ":bin_bl0_tier1_hybrid_spx_pure_signed_bin",
+    issuer0_spx_key = _OWNER_ROOT_PROD_SPX,
+    resign_dlgs_only = True,
+    spx_domain = "Pure",
+)
+
+opentitan_test(
+    name = "fpga13_dice_dlgc_vs_dlgs_measurement",
+    exec_env = {
+        "//hw/top_earlgrey:fpga_cw340_rom_with_fake_keys": None,
+    },
+    fpga = fpga_params(
+        data = [
+            ":rom_ext_delegation_signed_bin",
+            ":bin_bl0_tier1_hybrid_spx_pure_signed_bin",
+            ":bin_fpga13_dlgc_changed_signed_bin",
+            ":img_fpga13_dlgs_resigned",
+        ],
+        otp = _OTP_DELEGATION,
+        test_cmd = """
+            --rom-ext=$(rootpath :rom_ext_delegation_signed_bin)
+            --bl0=$(rootpath :bin_bl0_tier1_hybrid_spx_pure_signed_bin)
+            --bl0=$(rootpath :bin_fpga13_dlgc_changed_signed_bin)
+            --bl0=$(rootpath :img_fpga13_dlgs_resigned)
+            --expect-attest-pair=0:1:ne
+            --expect-attest-pair=0:2:eq
+            --expect-seal-pair=0:1:eq
+            --expect-seal-pair=0:2:eq
+        """,
+        test_harness = "//sw/host/tests/rom_ext/delegation:keymgr_compare_test",
+        testopt_bootstrap = "False",
+        testopt_clear_before_test = "True",
+    ),
+)
