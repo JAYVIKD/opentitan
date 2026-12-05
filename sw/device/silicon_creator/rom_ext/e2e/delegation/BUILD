@@ -2105,3 +2105,119 @@ opentitan_test(
         testopt_clear_before_test = "True",
     ),
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-12: Direct <-> Delegated Sealing Key Continuity
+# ---------------------------------------------------------------------------
+
+# Tier-1 LEAF ECDSA with wildcard `key_domain = 0`, `key_diversifier = {0}`,
+# `usage_constraint = 0x7800` (inherits `root_key->raw_diversifier = {Prod, 0..0}`).
+manifest(d = {
+    "name": "manifest_fpga12_delegated_wildcard_domain",
+    "identifier": hex(CONST.OWNER),
+    "version_major": "1",
+    "version_minor": "0",
+    "security_version": "1",
+    "max_key_version": "1",
+    "binding_value": _SHARED_BINDING_VALUE,
+    "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+    "delegate_ecdsa_keys": [_BL0_LEAF_ECDSA],
+    "issuer_ecdsa_keys": [_OWNER_ROOT_PROD_ECDSA],
+    "delegation_chain": delegation_chain([
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "LEAF",
+            key_diversifier = [0] * 7,
+            key_domain = 0,
+            max_security_version = 5,
+            min_security_version = 1,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+    ]),
+})
+
+opentitan_binary(
+    name = "bin_fpga12_delegated_explicit_prod",
+    testonly = True,
+    srcs = ["rom_ext_delegation_e2e_test.c"],
+    defines = [
+        "EXPECTED_ROM_EXT_SLOT=kBootSlotA",
+        "EXPECTED_ROM_DELEGATION_DEPTH=0u",
+        "EXPECTED_BL0_SLOT=kBootSlotA",
+        "CHECK_KEYMGR_CDI1=1",
+        "CHECK_DEBUG_LOCKED=0",
+        "BOOT_SVC_DENIAL_MODE=0",
+    ],
+    ecdsa_key = _BL0_LEAF_ECDSA,
+    exec_env = [
+        "//hw/top_earlgrey:fpga_cw340_rom_ext",
+    ],
+    linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_owner_slot_a",
+    manifest = ":manifest_bl0_tier1_prod",
+    deps = _COMMON_DEPS,
+)
+
+filegroup(
+    name = "bin_fpga12_delegated_explicit_prod_signed_bin",
+    testonly = True,
+    srcs = [":bin_fpga12_delegated_explicit_prod"],
+    output_group = "fpga_cw340_rom_ext_signed_bin",
+)
+
+opentitan_binary(
+    name = "bin_fpga12_delegated_wildcard_domain",
+    testonly = True,
+    srcs = ["rom_ext_delegation_e2e_test.c"],
+    defines = [
+        "EXPECTED_ROM_EXT_SLOT=kBootSlotA",
+        "EXPECTED_ROM_DELEGATION_DEPTH=0u",
+        "EXPECTED_BL0_SLOT=kBootSlotA",
+        "CHECK_KEYMGR_CDI1=1",
+        "CHECK_DEBUG_LOCKED=0",
+        "BOOT_SVC_DENIAL_MODE=0",
+    ],
+    ecdsa_key = _BL0_LEAF_ECDSA,
+    exec_env = [
+        "//hw/top_earlgrey:fpga_cw340_rom_ext",
+    ],
+    linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_owner_slot_a",
+    manifest = ":manifest_fpga12_delegated_wildcard_domain",
+    deps = _COMMON_DEPS,
+)
+
+filegroup(
+    name = "bin_fpga12_delegated_wildcard_domain_signed_bin",
+    testonly = True,
+    srcs = [":bin_fpga12_delegated_wildcard_domain"],
+    output_group = "fpga_cw340_rom_ext_signed_bin",
+)
+
+opentitan_test(
+    name = "fpga12_direct_delegated_sealing_continuity",
+    exec_env = {
+        "//hw/top_earlgrey:fpga_cw340_rom_with_fake_keys": None,
+    },
+    fpga = fpga_params(
+        data = [
+            ":rom_ext_delegation_signed_bin",
+            ":bin_bl0_direct_baseline_signed_bin",
+            ":bin_fpga12_delegated_explicit_prod_signed_bin",
+            ":bin_fpga12_delegated_wildcard_domain_signed_bin",
+        ],
+        otp = _OTP_DELEGATION,
+        test_cmd = """
+            --rom-ext=$(rootpath :rom_ext_delegation_signed_bin)
+            --bl0=$(rootpath :bin_bl0_direct_baseline_signed_bin)
+            --bl0=$(rootpath :bin_fpga12_delegated_explicit_prod_signed_bin)
+            --bl0=$(rootpath :bin_fpga12_delegated_wildcard_domain_signed_bin)
+            --expect-seal-pair=0:1:eq
+            --expect-seal-pair=0:2:eq
+            --expect-attest-pair=0:1:ne
+            --expect-attest-pair=0:2:ne
+        """,
+        test_harness = "//sw/host/tests/rom_ext/delegation:keymgr_compare_test",
+        testopt_bootstrap = "False",
+        testopt_clear_before_test = "True",
+    ),
+)
