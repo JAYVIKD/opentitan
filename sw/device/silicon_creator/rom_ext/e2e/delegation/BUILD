@@ -12,6 +12,14 @@ load(
     "delegation_spx_entry",
     "manifest",
 )
+load(
+    "//rules:otp.bzl",
+    "STD_OTP_OVERLAYS",
+    "otp_hex",
+    "otp_image",
+    "otp_json",
+    "otp_partition",
+)
 load("//rules:signing.bzl", "sign_bin")
 load(
     "//rules/opentitan:defs.bzl",
@@ -1735,4 +1743,133 @@ _FPGA08_CASES = [
 test_suite(
     name = "fpga08_device_id_suite",
     tests = [":" + c["name"] for c in _FPGA08_CASES],
+)
+
+# ---------------------------------------------------------------------------
+# FPGA-09: `manuf_state_creator` (Bit 8) & `manuf_state_owner` (Bit 9) Tests
+# ---------------------------------------------------------------------------
+
+otp_json(
+    name = "otp_json_delegation_manuf_state",
+    testonly = True,
+    partitions = [
+        otp_partition(
+            name = "CREATOR_SW_CFG",
+            items = {
+                "CREATOR_SW_CFG_MANUF_STATE": otp_hex(0xfedcba98),
+            },
+        ),
+        otp_partition(
+            name = "OWNER_SW_CFG",
+            items = {
+                "OWNER_SW_CFG_MANUF_STATE": otp_hex(0x12345678),
+            },
+        ),
+    ],
+)
+
+otp_image(
+    name = "otp_img_delegation_manuf_state_rma",
+    testonly = True,
+    src = "//hw/top_earlgrey/data/otp:otp_json_rma",
+    overlays = STD_OTP_OVERLAYS + [
+        "//sw/device/silicon_creator/rom_ext/e2e:otp_json_secret2_locked",
+        "//sw/device/silicon_creator/rom/e2e/delegation:otp_json_keymgr_otp_meas_en",
+        ":otp_json_delegation_manuf_state",
+    ],
+)
+
+_FPGA09_CASES = [
+    {
+        "name": "fpga09_manuf_state_creator_match",
+        "usage_constraint": 0x7900,
+        "manuf_state_creator": 0xfedcba98,
+        "manuf_state_owner": 0xdeadbeef,
+        "bfv": None,
+    },
+    {
+        "name": "fpga09_manuf_state_creator_mismatch",
+        "usage_constraint": 0x7900,
+        "manuf_state_creator": 0xfedcba99,
+        "manuf_state_owner": 0x12345678,
+        "bfv": CONST.BFV.DELEGATION.BAD_CREATOR_MANUF_STATE,
+    },
+    {
+        "name": "fpga09_manuf_state_owner_match",
+        "usage_constraint": 0x7a00,
+        "manuf_state_creator": 0xdeadbeef,
+        "manuf_state_owner": 0x12345678,
+        "bfv": None,
+    },
+    {
+        "name": "fpga09_manuf_state_owner_mismatch",
+        "usage_constraint": 0x7a00,
+        "manuf_state_creator": 0xfedcba98,
+        "manuf_state_owner": 0x12345679,
+        "bfv": CONST.BFV.DELEGATION.BAD_OWNER_MANUF_STATE,
+    },
+]
+
+[
+    manifest(d = {
+        "name": "manifest_{}".format(c["name"]),
+        "identifier": hex(CONST.OWNER),
+        "version_major": "1",
+        "version_minor": "0",
+        "security_version": "1",
+        "max_key_version": "1",
+        "binding_value": _SHARED_BINDING_VALUE,
+        "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+        "delegate_ecdsa_keys": [_BL0_LEAF_ECDSA],
+        "issuer_ecdsa_keys": [_OWNER_ROOT_PROD_ECDSA],
+        "delegation_chain": delegation_chain([
+            delegation_cert(
+                allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+                cert_type = "LEAF",
+                key_diversifier = [0] * 7,
+                key_domain = "Prod",
+                manuf_state_creator = c["manuf_state_creator"],
+                manuf_state_owner = c["manuf_state_owner"],
+                max_security_version = 5,
+                min_security_version = 1,
+                target_identifier = "OTB0",
+                usage_constraint = c["usage_constraint"],
+            ),
+        ]),
+    })
+    for c in _FPGA09_CASES
+]
+
+[
+    opentitan_test(
+        name = c["name"],
+        srcs = ["rom_ext_delegation_e2e_test.c"],
+        defines = [
+            "EXPECTED_ROM_EXT_SLOT=kBootSlotA",
+            "EXPECTED_ROM_DELEGATION_DEPTH=0u",
+            "EXPECTED_BL0_SLOT=kBootSlotA",
+            "CHECK_KEYMGR_CDI1=0",
+            "CHECK_DEBUG_LOCKED=0",
+            "BOOT_SVC_DENIAL_MODE=0",
+        ],
+        ecdsa_key = _BL0_LEAF_ECDSA,
+        exec_env = {
+            "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+        },
+        fpga = fpga_params(
+            exit_failure = "PASS|FAIL|FAULT|BFV:.{8}" if c["bfv"] else DEFAULT_TEST_FAILURE_MSG,
+            exit_success = "BFV:{}".format(hex_digits(c["bfv"])) if c["bfv"] else DEFAULT_TEST_SUCCESS_MSG,
+            otp = ":otp_img_delegation_manuf_state_rma",
+            rom_ext = _ROM_EXT_DELEGATION,
+            testopt_clear_before_test = "True",
+        ),
+        manifest = ":manifest_{}".format(c["name"]),
+        deps = _COMMON_DEPS,
+    )
+    for c in _FPGA09_CASES
+]
+
+test_suite(
+    name = "fpga09_manuf_state_suite",
+    tests = [":" + c["name"] for c in _FPGA09_CASES],
 )
