@@ -1981,3 +1981,127 @@ test_suite(
     name = "fpga10_lifecycle_rom_ext_suite",
     tests = [":" + c["name"] for c in _FPGA10_ROM_EXT_CASES],
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-11: Multi-Tenant Sealing Isolation Under a Single Root Key
+# ---------------------------------------------------------------------------
+
+filegroup(
+    name = "rom_ext_delegation_signed_bin",
+    testonly = True,
+    srcs = [_ROM_EXT_DELEGATION],
+    output_group = "fpga_cw340_signed_bin",
+)
+
+_FPGA11_TENANTS = [
+    (
+        "team_a",
+        [
+            0x11110001,
+            0x11110002,
+            0x11110003,
+            0x11110004,
+            0x11110005,
+            0x11110006,
+            0x11110007,
+        ],
+    ),
+    (
+        "team_b",
+        [
+            0x22220001,
+            0x22220002,
+            0x22220003,
+            0x22220004,
+            0x22220005,
+            0x22220006,
+            0x22220007,
+        ],
+    ),
+]
+
+[
+    manifest(d = {
+        "name": "manifest_fpga11_{}".format(team),
+        "identifier": hex(CONST.OWNER),
+        "version_major": "1",
+        "version_minor": "0",
+        "security_version": "1",
+        "max_key_version": "1",
+        "binding_value": _SHARED_BINDING_VALUE,
+        "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+        "delegate_ecdsa_keys": [_BL0_LEAF_ECDSA],
+        "issuer_ecdsa_keys": [_OWNER_ROOT_PROD_ECDSA],
+        "delegation_chain": delegation_chain([
+            delegation_cert(
+                allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+                cert_type = "LEAF",
+                key_diversifier = diversifier,
+                key_domain = "Prod",
+                max_security_version = 5,
+                min_security_version = 1,
+                target_identifier = "OTB0",
+                usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+            ),
+        ]),
+    })
+    for (team, diversifier) in _FPGA11_TENANTS
+]
+
+[
+    opentitan_binary(
+        name = "bin_fpga11_{}".format(team),
+        testonly = True,
+        srcs = ["rom_ext_delegation_e2e_test.c"],
+        defines = [
+            "EXPECTED_ROM_EXT_SLOT=kBootSlotA",
+            "EXPECTED_ROM_DELEGATION_DEPTH=0u",
+            "EXPECTED_BL0_SLOT=kBootSlotA",
+            "CHECK_KEYMGR_CDI1=1",
+            "CHECK_DEBUG_LOCKED=0",
+            "BOOT_SVC_DENIAL_MODE=0",
+        ],
+        ecdsa_key = _BL0_LEAF_ECDSA,
+        exec_env = [
+            "//hw/top_earlgrey:fpga_cw340_rom_ext",
+        ],
+        linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_owner_slot_a",
+        manifest = ":manifest_fpga11_{}".format(team),
+        deps = _COMMON_DEPS,
+    )
+    for (team, _) in _FPGA11_TENANTS
+]
+
+[
+    filegroup(
+        name = "bin_fpga11_{}_signed_bin".format(team),
+        testonly = True,
+        srcs = [":bin_fpga11_{}".format(team)],
+        output_group = "fpga_cw340_rom_ext_signed_bin",
+    )
+    for (team, _) in _FPGA11_TENANTS
+]
+
+opentitan_test(
+    name = "fpga11_multi_tenant_sealing_isolation",
+    exec_env = {
+        "//hw/top_earlgrey:fpga_cw340_rom_with_fake_keys": None,
+    },
+    fpga = fpga_params(
+        data = [
+            ":rom_ext_delegation_signed_bin",
+            ":bin_fpga11_team_a_signed_bin",
+            ":bin_fpga11_team_b_signed_bin",
+        ],
+        otp = _OTP_DELEGATION,
+        test_cmd = """
+            --rom-ext=$(rootpath :rom_ext_delegation_signed_bin)
+            --bl0=$(rootpath :bin_fpga11_team_a_signed_bin)
+            --bl0=$(rootpath :bin_fpga11_team_b_signed_bin)
+            --expect-seal-pair=0:1:ne
+        """,
+        test_harness = "//sw/host/tests/rom_ext/delegation:keymgr_compare_test",
+        testopt_bootstrap = "False",
+        testopt_clear_before_test = "True",
+    ),
+)
