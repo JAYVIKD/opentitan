@@ -2473,3 +2473,172 @@ opentitan_test(
         timeout = "moderate",
     ),
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-15: Emergency Leaf Key (Cert 2) Revocation via +1 AR Bump
+# ---------------------------------------------------------------------------
+
+_BL0_LEAF_ALT_ECDSA = {"//sw/device/silicon_creator/rom/keys/fake/ecdsa:ecdsa_keyset": "test_key_0"}
+
+manifest(d = {
+    "name": "manifest_fpga15_t2_leaf2a_svn1",
+    "address_translation": hex(CONST.HARDENED_TRUE),
+    "identifier": hex(CONST.OWNER),
+    "version_major": "1",
+    "version_minor": "0",
+    "security_version": "1",
+    "max_key_version": "1",
+    "binding_value": _SHARED_BINDING_VALUE,
+    "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+    "delegate_ecdsa_keys": [
+        _BL0_INTERM_ECDSA,
+        _BL0_LEAF_ECDSA,
+    ],
+    "issuer_ecdsa_keys": [
+        _OWNER_ROOT_PROD_ECDSA,
+        _BL0_INTERM_ECDSA,
+    ],
+    "delegation_chain": delegation_chain([
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "INTR",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 5,
+            min_security_version = 1,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "LEAF",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 1,
+            min_security_version = 1,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+    ]),
+})
+
+manifest(d = {
+    "name": "manifest_fpga15_t2_leaf2b_svn2",
+    "address_translation": hex(CONST.HARDENED_TRUE),
+    "identifier": hex(CONST.OWNER),
+    "version_major": "1",
+    "version_minor": "0",
+    "security_version": "2",
+    "max_key_version": "1",
+    "binding_value": _SHARED_BINDING_VALUE,
+    "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+    "delegate_ecdsa_keys": [
+        _BL0_INTERM_ECDSA,
+        _BL0_LEAF_ALT_ECDSA,
+    ],
+    "issuer_ecdsa_keys": [
+        _OWNER_ROOT_PROD_ECDSA,
+        _BL0_INTERM_ECDSA,
+    ],
+    "delegation_chain": delegation_chain([
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "INTR",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 5,
+            min_security_version = 1,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "LEAF",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 2,
+            min_security_version = 2,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+    ]),
+})
+
+opentitan_binary(
+    name = "bin_fpga15_t2_leaf2a_svn1",
+    testonly = True,
+    srcs = ["rom_ext_delegation_e2e_test.c"],
+    defines = _VIRTUAL_AB_DEFINES,
+    ecdsa_key = _BL0_LEAF_ECDSA,
+    exec_env = [
+        "//hw/top_earlgrey:fpga_cw340_rom_ext",
+    ],
+    linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_owner_slot_virtual",
+    manifest = ":manifest_fpga15_t2_leaf2a_svn1",
+    deps = _COMMON_DEPS,
+)
+
+filegroup(
+    name = "bin_fpga15_t2_leaf2a_svn1_signed_bin",
+    testonly = True,
+    srcs = [":bin_fpga15_t2_leaf2a_svn1"],
+    output_group = "fpga_cw340_rom_ext_signed_bin",
+)
+
+opentitan_binary(
+    name = "bin_fpga15_t2_leaf2b_svn2",
+    testonly = True,
+    srcs = ["rom_ext_delegation_e2e_test.c"],
+    defines = _VIRTUAL_AB_DEFINES,
+    ecdsa_key = _BL0_LEAF_ALT_ECDSA,
+    exec_env = [
+        "//hw/top_earlgrey:fpga_cw340_rom_ext",
+    ],
+    linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_owner_slot_virtual",
+    manifest = ":manifest_fpga15_t2_leaf2b_svn2",
+    deps = _COMMON_DEPS,
+)
+
+filegroup(
+    name = "bin_fpga15_t2_leaf2b_svn2_signed_bin",
+    testonly = True,
+    srcs = [":bin_fpga15_t2_leaf2b_svn2"],
+    output_group = "fpga_cw340_rom_ext_signed_bin",
+)
+
+mutate_bl0_delegated_image(
+    name = "img_fpga15_t2_leaf2a_inflated_svn2",
+    src = ":bin_fpga15_t2_leaf2a_svn1_signed_bin",
+    issuer0_key = _OWNER_ROOT_PROD_ECDSA,
+    issuer1_key = _BL0_INTERM_ECDSA,
+    leaf_key = _BL0_LEAF_ECDSA,
+    set_manifest_secver = "2",
+)
+
+opentitan_test(
+    name = "fpga15_emergency_leaf_revocation",
+    exec_env = {
+        "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+    },
+    fpga = fpga_params(
+        assemble = "{rom_ext}@{rom_ext_slot_a} {slot_a}@{owner_slot_a} {slot_a}@{owner_slot_b}",
+        binaries = {
+            ":bin_fpga15_t2_leaf2a_svn1": "slot_a",
+        },
+        data = [
+            ":bin_fpga15_t2_leaf2a_svn1_signed_bin",
+            ":bin_fpga15_t2_leaf2b_svn2_signed_bin",
+            ":img_fpga15_t2_leaf2a_inflated_svn2",
+        ],
+        otp = _OTP_DELEGATION,
+        rom_ext = _ROM_EXT_DELEGATION,
+        test_cmd = """
+            --img-t2-leaf2a-svn1=$(rootpath :bin_fpga15_t2_leaf2a_svn1_signed_bin)
+            --img-t2-leaf2b-svn2=$(rootpath :bin_fpga15_t2_leaf2b_svn2_signed_bin)
+            --img-t2-leaf2a-inflated-svn2=$(rootpath :img_fpga15_t2_leaf2a_inflated_svn2)
+        """,
+        test_harness = "//sw/host/tests/rom_ext/delegation:leaf_revocation_test",
+        testopt_clear_before_test = "True",
+        timeout = "moderate",
+    ),
+)
