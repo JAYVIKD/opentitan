@@ -1422,3 +1422,131 @@ test_suite(
     name = "fpga05_hybrid_downgrade_suite",
     tests = [":" + t["name"] for t in _FPGA05_TESTS],
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-06: Hybrid Partial-Failure Tests (6 Combinations)
+# ---------------------------------------------------------------------------
+
+# (1) Tier 1 ECDSA corrupted, Tier 1 SPX valid; downstream Tier 2 & BL0 validly
+# re-signed -> `kErrorDelegationBadSignature` (0x0d444c03).
+mutate_bl0_delegated_image(
+    name = "img_fpga06_t1_bad_ecdsa_good_spx",
+    src = ":bin_bl0_tier2_hybrid_spx_prehash_signed_bin",
+    corrupt_cert_sig = 0,
+    issuer0_key = _OWNER_ROOT_DEV_ECDSA,
+    issuer0_spx_key = _OWNER_ROOT_DEV_SPX,
+    issuer1_key = _BL0_PREHASH_INTERM_ECDSA,
+    issuer1_spx_key = _BL0_PREHASH_INTERM_SPX,
+    leaf_key = _BL0_PREHASH_LEAF_ECDSA,
+    leaf_spx_key = _BL0_PREHASH_LEAF_SPX,
+    spx_domain = "PreHashedSha256",
+)
+
+# (2) Tier 1 ECDSA valid, Tier 1 SPX corrupted (outside signed_region_end) ->
+# `kErrorDelegationBadSignature` (0x0d444c03).
+mutate_bl0_delegated_image(
+    name = "img_fpga06_t1_good_ecdsa_bad_spx",
+    src = ":bin_bl0_tier2_hybrid_spx_prehash_signed_bin",
+    corrupt_dlgs_sig = 0,
+    no_resign = True,
+)
+
+# (3) Tier 1 ECDSA+SPX valid, Tier 2 ECDSA corrupted, Tier 2 SPX valid, outer
+# BL0 ECDSA+SPX validly re-signed -> `kErrorDelegationBadSignature` (0x0d444c03).
+mutate_bl0_delegated_image(
+    name = "img_fpga06_t2_bad_ecdsa_good_spx",
+    src = ":bin_bl0_tier2_hybrid_spx_prehash_signed_bin",
+    corrupt_cert_sig = 1,
+    issuer0_key = _OWNER_ROOT_DEV_ECDSA,
+    issuer0_spx_key = _OWNER_ROOT_DEV_SPX,
+    issuer1_key = _BL0_PREHASH_INTERM_ECDSA,
+    issuer1_spx_key = _BL0_PREHASH_INTERM_SPX,
+    leaf_key = _BL0_PREHASH_LEAF_ECDSA,
+    leaf_spx_key = _BL0_PREHASH_LEAF_SPX,
+    spx_domain = "PreHashedSha256",
+)
+
+# (4) Tier 1 ECDSA+SPX valid, Tier 2 ECDSA valid, Tier 2 SPX corrupted ->
+# `kErrorDelegationBadSignature` (0x0d444c03).
+mutate_bl0_delegated_image(
+    name = "img_fpga06_t2_good_ecdsa_bad_spx",
+    src = ":bin_bl0_tier2_hybrid_spx_prehash_signed_bin",
+    corrupt_dlgs_sig = 1,
+    no_resign = True,
+)
+
+# (5) Both cert tiers valid, BL0 payload ECDSA corrupted, BL0 payload SPX valid
+# -> `kErrorSigverifyBadEcdsaSignature` (0x07535603).
+mutate_bl0_delegated_image(
+    name = "img_fpga06_bl0_bad_ecdsa_good_spx",
+    src = ":bin_bl0_tier2_hybrid_spx_prehash_signed_bin",
+    corrupt_manifest_ecdsa_sig = True,
+    no_resign = True,
+)
+
+# (6) Both cert tiers valid, BL0 payload ECDSA valid, BL0 payload SPX corrupted
+# -> `kErrorSigverifyBadSpxSignature` (0x02535603).
+mutate_bl0_delegated_image(
+    name = "img_fpga06_bl0_good_ecdsa_bad_spx",
+    src = ":bin_bl0_tier2_hybrid_spx_prehash_signed_bin",
+    corrupt_manifest_spx_sig = True,
+    no_resign = True,
+)
+
+_FPGA06_TESTS = [
+    {
+        "name": "fpga06_t1_bad_ecdsa_good_spx",
+        "bin": ":img_fpga06_t1_bad_ecdsa_good_spx",
+        "bfv": CONST.BFV.DELEGATION.BAD_SIGNATURE,
+    },
+    {
+        "name": "fpga06_t1_good_ecdsa_bad_spx",
+        "bin": ":img_fpga06_t1_good_ecdsa_bad_spx",
+        "bfv": CONST.BFV.DELEGATION.BAD_SIGNATURE,
+    },
+    {
+        "name": "fpga06_t2_bad_ecdsa_good_spx",
+        "bin": ":img_fpga06_t2_bad_ecdsa_good_spx",
+        "bfv": CONST.BFV.DELEGATION.BAD_SIGNATURE,
+    },
+    {
+        "name": "fpga06_t2_good_ecdsa_bad_spx",
+        "bin": ":img_fpga06_t2_good_ecdsa_bad_spx",
+        "bfv": CONST.BFV.DELEGATION.BAD_SIGNATURE,
+    },
+    {
+        "name": "fpga06_bl0_bad_ecdsa_good_spx",
+        "bin": ":img_fpga06_bl0_bad_ecdsa_good_spx",
+        "bfv": CONST.BFV.SIGVERIFY.BAD_ECDSA_SIGNATURE,
+    },
+    {
+        "name": "fpga06_bl0_good_ecdsa_bad_spx",
+        "bin": ":img_fpga06_bl0_good_ecdsa_bad_spx",
+        "bfv": CONST.BFV.SIGVERIFY.BAD_SPX_SIGNATURE,
+    },
+]
+
+[
+    opentitan_test(
+        name = t["name"],
+        exec_env = {
+            "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+        },
+        fpga = fpga_params(
+            assemble = "{rom_ext}@{rom_ext_slot_a} {slot_a}@{owner_slot_a}",
+            binaries = {
+                t["bin"]: "slot_a",
+            },
+            exit_failure = "PASS|FAIL|FAULT|BFV:.{8}",
+            exit_success = "BFV:{}".format(hex_digits(t["bfv"])),
+            rom_ext = _ROM_EXT_DELEGATION,
+            testopt_clear_before_test = "True",
+        ),
+    )
+    for t in _FPGA06_TESTS
+]
+
+test_suite(
+    name = "fpga06_hybrid_partial_failure_suite",
+    tests = [":" + t["name"] for t in _FPGA06_TESTS],
+)

@@ -188,6 +188,9 @@ def main() -> None:
     parser.add_argument("--set-manifest-version-major", default=None)
     parser.add_argument("--corrupt-cert-sig", type=int, default=None)
     parser.add_argument("--zero-cert-sig", type=int, default=None)
+    parser.add_argument("--corrupt-dlgs-sig", type=int, default=None)
+    parser.add_argument("--corrupt-manifest-ecdsa-sig", action="store_true")
+    parser.add_argument("--corrupt-manifest-spx-sig", action="store_true")
     parser.add_argument("--strip-tier", type=int, choices=[0, 1], default=None)
     parser.add_argument("--patch-cert0-type-no-resign", default=None)
     parser.add_argument("--patch-cert0-issuer-id-from-key", default=None)
@@ -362,6 +365,15 @@ def main() -> None:
                 e0 = dlgs_entry_off(0)
                 data[e0 + SPX_KEY_SIZE:e0 + DLGS_ENTRY_SIZE] = spx_sig0
 
+            # If corrupting/zeroing Tier-1 (`certs[0]`) ECDSA signature on a
+            # depth-2 chain, apply before signing Tier-2 (`certs[1]`) so
+            # downstream Tier-2 signatures validly chain to the mutated Tier-1
+            # bytes while Tier-1's DLGS SPX signature remains valid.
+            if args.corrupt_cert_sig == 0:
+                data[c0 + CERT_OFF_ISSUER_SIG] ^= 0x01
+            if args.zero_cert_sig == 0:
+                data[c0 + CERT_OFF_ISSUER_SIG:c0 + CERT_SIZE] = b"\x00" * CERT_SIG_SIZE
+
             # Re-sign Tier 2 (`certs[1]`) chained to `SHA256_BE(certs[0])`,
             # unless `--resign-cert0-only` leaves `certs[1]` untouched.
             if cert_count == 2 and not args.resign_cert0_only:
@@ -388,6 +400,13 @@ def main() -> None:
                                         pre1, args.spx_domain, tmpdir, "tier1")
                     e1 = dlgs_entry_off(1)
                     data[e1 + SPX_KEY_SIZE:e1 + DLGS_ENTRY_SIZE] = spx_sig1
+
+            if args.corrupt_cert_sig == 1:
+                c1 = cert_off(1)
+                data[c1 + CERT_OFF_ISSUER_SIG] ^= 0x01
+            if args.zero_cert_sig == 1:
+                c1 = cert_off(1)
+                data[c1 + CERT_OFF_ISSUER_SIG:c1 + CERT_SIZE] = b"\x00" * CERT_SIG_SIZE
 
         if args.copy_manifest_sig_to_cert0:
             if not args.sig_src:
@@ -426,15 +445,15 @@ def main() -> None:
             struct.pack_into("<I", data, cert_off(0) + CERT_OFF_ISSUER_KEY_ID,
                              key_id)
 
-        # Optionally corrupt or zero a certificate signature AFTER signing,
-        # while still re-signing the outer BL0 payload validly below so ROM_EXT
-        # deterministically reports `kErrorDelegationBadSignature` (0x0d444c03).
-        if args.corrupt_cert_sig is not None:
-            ct = cert_off(args.corrupt_cert_sig)
-            data[ct + CERT_OFF_ISSUER_SIG] ^= 0x01
-        if args.zero_cert_sig is not None:
-            ct = cert_off(args.zero_cert_sig)
-            data[ct + CERT_OFF_ISSUER_SIG:ct + CERT_SIZE] = b"\x00" * CERT_SIG_SIZE
+        # When cert re-signing was skipped (e.g. --no-resign), still apply
+        # requested cert ECDSA sig corruption/zeroing here.
+        if args.no_resign or skip_cert_resign:
+            if args.corrupt_cert_sig is not None:
+                ct = cert_off(args.corrupt_cert_sig)
+                data[ct + CERT_OFF_ISSUER_SIG] ^= 0x01
+            if args.zero_cert_sig is not None:
+                ct = cert_off(args.zero_cert_sig)
+                data[ct + CERT_OFF_ISSUER_SIG:ct + CERT_SIZE] = b"\x00" * CERT_SIG_SIZE
 
         if not args.no_resign:
             if not args.leaf_key:
@@ -473,6 +492,24 @@ def main() -> None:
                 )
                 sig_start = spx_sig_off + SPX_SIG_HEADER_SIZE
                 data[sig_start:sig_start + SPX_SIG_SIZE] = payload_spx_sig
+
+        # Post-signing corruptions of unsigned signatures (outside
+        # `signed_region_end`).
+        if args.corrupt_dlgs_sig is not None:
+            e = dlgs_entry_off(args.corrupt_dlgs_sig)
+            data[e + SPX_KEY_SIZE] ^= 0x01
+        if args.corrupt_manifest_ecdsa_sig:
+            data[MANIFEST_ECDSA_SIG_OFF] ^= 0x01
+        if args.corrupt_manifest_spx_sig:
+            ext1_id, spx_sig_off = struct.unpack_from(
+                "<II", data, MANIFEST_EXT_SPX_SIG_ENTRY_OFF
+            )
+            if ext1_id != EXT_ID_SPX_SIG or spx_sig_off == 0:
+                raise ValueError(
+                    f"Input image missing spx_signature in entries[1] "
+                    f"(id=0x{ext1_id:08x}, off=0x{spx_sig_off:x})"
+                )
+            data[spx_sig_off + SPX_SIG_HEADER_SIZE] ^= 0x01
 
     with open(args.output, "wb") as f:
         f.write(data)

@@ -101,6 +101,12 @@ def _mutate_bl0_delegated_image_impl(ctx):
         args.append("--corrupt-cert-sig={}".format(ctx.attr.corrupt_cert_sig))
     if ctx.attr.zero_cert_sig >= 0:
         args.append("--zero-cert-sig={}".format(ctx.attr.zero_cert_sig))
+    if ctx.attr.corrupt_dlgs_sig >= 0:
+        args.append("--corrupt-dlgs-sig={}".format(ctx.attr.corrupt_dlgs_sig))
+    if ctx.attr.corrupt_manifest_ecdsa_sig:
+        args.append("--corrupt-manifest-ecdsa-sig")
+    if ctx.attr.corrupt_manifest_spx_sig:
+        args.append("--corrupt-manifest-spx-sig")
     if ctx.attr.strip_tier >= 0:
         args.append("--strip-tier={}".format(ctx.attr.strip_tier))
     if ctx.attr.patch_cert0_type_no_resign:
@@ -177,6 +183,9 @@ _mutate_bl0_delegated_image = rule(
         "set_manifest_version_major": attr.string(),
         "corrupt_cert_sig": attr.int(default = -1),
         "zero_cert_sig": attr.int(default = -1),
+        "corrupt_dlgs_sig": attr.int(default = -1),
+        "corrupt_manifest_ecdsa_sig": attr.bool(default = False),
+        "corrupt_manifest_spx_sig": attr.bool(default = False),
         "strip_tier": attr.int(default = -1),
         "patch_cert0_type_no_resign": attr.string(),
         "patch_cert0_issuer_id_from_key": attr.label_keyed_string_dict(
