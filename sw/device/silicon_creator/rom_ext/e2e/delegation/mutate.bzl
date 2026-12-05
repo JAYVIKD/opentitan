@@ -35,18 +35,23 @@ def _mutate_bl0_delegated_image_impl(ctx):
         ctx.attr.patch_cert0_issuer_id_from_key,
         "patch_cert0_issuer_id_from_key",
     )
+    swap_dlgs_pk_key = _resolve_key(
+        ctx.attr.swap_dlgs_pk_key,
+        "swap_dlgs_pk_key",
+    )
 
     skip_cert_resign = (
         bool(ctx.attr.patch_cert0_type_no_resign) or
         bool(patch_issuer_key) or
         ctx.attr.copy_manifest_sig_to_cert0 or
         ctx.attr.strip_dlgs or
+        bool(swap_dlgs_pk_key) or
         ctx.attr.allow_no_dlgc
     )
     if not ctx.attr.no_resign:
         if not leaf:
             fail("leaf_key is required unless no_resign = True")
-        if not skip_cert_resign and not issuer0:
+        if (not skip_cert_resign or ctx.attr.resign_cert0_ecdsa_over_swapped_pk) and not issuer0:
             fail("issuer0_key is required unless no_resign = True or cert re-signing is skipped")
 
     out = ctx.actions.declare_file("{}.signed.bin".format(ctx.attr.name))
@@ -131,6 +136,16 @@ def _mutate_bl0_delegated_image_impl(ctx):
         args.append("--copy-cert0-sig-to-manifest")
     if ctx.attr.strip_dlgs:
         args.append("--strip-dlgs")
+    if swap_dlgs_pk_key:
+        if ctx.attr.swap_dlgs_pk_tier < 0:
+            fail("swap_dlgs_pk_tier must be >= 0 when swap_dlgs_pk_key is set")
+        inputs.append(swap_dlgs_pk_key)
+        args.append("--swap-dlgs-pk={}:{}".format(
+            ctx.attr.swap_dlgs_pk_tier,
+            swap_dlgs_pk_key.path,
+        ))
+    if ctx.attr.resign_cert0_ecdsa_over_swapped_pk:
+        args.append("--resign-cert0-ecdsa-over-swapped-pk")
 
     ctx.actions.run(
         outputs = [out],
@@ -200,6 +215,12 @@ _mutate_bl0_delegated_image = rule(
         "copy_manifest_sig_to_cert0": attr.bool(default = False),
         "copy_cert0_sig_to_manifest": attr.bool(default = False),
         "strip_dlgs": attr.bool(default = False),
+        "swap_dlgs_pk_tier": attr.int(default = -1),
+        "swap_dlgs_pk_key": attr.label_keyed_string_dict(
+            providers = [[KeySetInfo], [DefaultInfo]],
+            allow_files = True,
+        ),
+        "resign_cert0_ecdsa_over_swapped_pk": attr.bool(default = False),
         "_mutator": attr.label(
             default = Label("//sw/device/silicon_creator/rom_ext/e2e/delegation:mutate_bl0_delegated_image_tool"),
             executable = True,

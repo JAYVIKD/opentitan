@@ -1550,3 +1550,76 @@ test_suite(
     name = "fpga06_hybrid_partial_failure_suite",
     tests = [":" + t["name"] for t in _FPGA06_TESTS],
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-07: PQ Key Substitution Attack in Unsigned `entries[9]` (`DLGS`)
+# ---------------------------------------------------------------------------
+
+_ATTACKER_SPX_KEY = {"//sw/device/silicon_creator/rom/keys/fake/spx:spx_keyset": "test_key_0"}
+
+# (1) Swap `DLGS.entries[0].delegate_spx_key` with attacker SPX key and re-sign
+# outer BL0 payload (ECDSA + attacker SPX) while leaving Tier-1 ECDSA + SPX
+# untouched -> Tier-1 ECDSA catches substitution with `BAD_SIGNATURE`.
+mutate_bl0_delegated_image(
+    name = "img_fpga07_pq_key_sub_caught_by_ecdsa",
+    src = ":bin_bl0_tier1_hybrid_spx_pure_signed_bin",
+    leaf_key = _BL0_LEAF_ECDSA,
+    leaf_spx_key = _ATTACKER_SPX_KEY,
+    spx_domain = "Pure",
+    swap_dlgs_pk_key = _ATTACKER_SPX_KEY,
+    swap_dlgs_pk_tier = 0,
+)
+
+# (2) Same PQ key swap + re-sign ONLY Tier-1 ECDSA with Root ECDSA over the
+# substituted PQ key (leaving Tier-1 SPX untouched), then re-sign BOTH outer BL0
+# payload ECDSA and outer BL0 payload SPX (with attacker SPX key) -> Tier-1 ECDSA
+# passes and Tier-1 SPX catches substitution with `BAD_SIGNATURE`.
+mutate_bl0_delegated_image(
+    name = "img_fpga07_pq_key_sub_caught_by_spx",
+    src = ":bin_bl0_tier1_hybrid_spx_pure_signed_bin",
+    issuer0_key = _OWNER_ROOT_PROD_ECDSA,
+    leaf_key = _BL0_LEAF_ECDSA,
+    leaf_spx_key = _ATTACKER_SPX_KEY,
+    resign_cert0_ecdsa_over_swapped_pk = True,
+    spx_domain = "Pure",
+    swap_dlgs_pk_key = _ATTACKER_SPX_KEY,
+    swap_dlgs_pk_tier = 0,
+)
+
+_FPGA07_TESTS = [
+    {
+        "name": "fpga07_pq_key_sub_caught_by_ecdsa",
+        "bin": ":img_fpga07_pq_key_sub_caught_by_ecdsa",
+        "bfv": CONST.BFV.DELEGATION.BAD_SIGNATURE,
+    },
+    {
+        "name": "fpga07_pq_key_sub_caught_by_spx",
+        "bin": ":img_fpga07_pq_key_sub_caught_by_spx",
+        "bfv": CONST.BFV.DELEGATION.BAD_SIGNATURE,
+    },
+]
+
+[
+    opentitan_test(
+        name = t["name"],
+        exec_env = {
+            "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+        },
+        fpga = fpga_params(
+            assemble = "{rom_ext}@{rom_ext_slot_a} {slot_a}@{owner_slot_a}",
+            binaries = {
+                t["bin"]: "slot_a",
+            },
+            exit_failure = "PASS|FAIL|FAULT|BFV:.{8}",
+            exit_success = "BFV:{}".format(hex_digits(t["bfv"])),
+            rom_ext = _ROM_EXT_DELEGATION,
+            testopt_clear_before_test = "True",
+        ),
+    )
+    for t in _FPGA07_TESTS
+]
+
+test_suite(
+    name = "fpga07_pq_key_substitution_suite",
+    tests = [":" + t["name"] for t in _FPGA07_TESTS],
+)

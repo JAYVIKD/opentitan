@@ -162,6 +162,33 @@ def sign_spx(opentitantool: str, key_path: str, msg_bytes: bytes, domain: str,
     return sig
 
 
+def get_spx_public_key_bytes(opentitantool: str, key_path: str) -> bytes:
+    """Return raw 32-byte SPHINCS+ public key matching `sigverify_spx_key_t`."""
+    proc = subprocess.run(
+        [
+            opentitantool,
+            "--rcfile=",
+            "--format=json",
+            "spx",
+            "key",
+            "show",
+            key_path,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    info = json.loads(proc.stdout)
+    otp_hex = info["otp_encoded"]
+    if otp_hex.startswith("0x") or otp_hex.startswith("0X"):
+        otp_hex = otp_hex[2:]
+    raw_pk = bytes.fromhex(otp_hex)[::-1]
+    assert len(raw_pk) == SPX_KEY_SIZE, f"Unexpected SPX key length {len(raw_pk)}"
+    words_pk = b"".join(struct.pack("<I", w) for w in info["public_key"])
+    assert raw_pk == words_pk, "Mismatch between otp_encoded and public_key words"
+    return raw_pk
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--opentitantool", required=True)
@@ -202,6 +229,8 @@ def main() -> None:
     parser.add_argument("--copy-manifest-sig-to-cert0", action="store_true")
     parser.add_argument("--copy-cert0-sig-to-manifest", action="store_true")
     parser.add_argument("--strip-dlgs", action="store_true")
+    parser.add_argument("--swap-dlgs-pk", default=None)
+    parser.add_argument("--resign-cert0-ecdsa-over-swapped-pk", action="store_true")
     args = parser.parse_args()
 
     with open(args.input, "rb") as f:
@@ -334,11 +363,24 @@ def main() -> None:
         struct.pack_into("<I", data, MANIFEST_USAGE_CONSTRAINTS_OFF,
                          int(args.set_manifest_selector_bits, 0))
 
+    if args.swap_dlgs_pk is not None:
+        tier_s, spx_key_path = args.swap_dlgs_pk.split(":", 1)
+        tier = int(tier_s, 0)
+        e = dlgs_entry_off(tier)
+        old_pk = bytes(data[e:e + SPX_KEY_SIZE])
+        new_pk = get_spx_public_key_bytes(args.opentitantool, spx_key_path)
+        if new_pk == old_pk:
+            raise ValueError(
+                f"--swap-dlgs-pk key at {spx_key_path} matches existing DLGS.entries[{tier}] key"
+            )
+        data[e:e + SPX_KEY_SIZE] = new_pk
+
     skip_cert_resign = (
         args.patch_cert0_type_no_resign is not None
         or args.patch_cert0_issuer_id_from_key is not None
         or args.copy_manifest_sig_to_cert0
         or args.strip_dlgs
+        or args.swap_dlgs_pk is not None
         or not has_dlgc
     )
 
@@ -407,6 +449,25 @@ def main() -> None:
             if args.zero_cert_sig == 1:
                 c1 = cert_off(1)
                 data[c1 + CERT_OFF_ISSUER_SIG:c1 + CERT_SIZE] = b"\x00" * CERT_SIG_SIZE
+
+        if args.resign_cert0_ecdsa_over_swapped_pk:
+            if not args.issuer0_key:
+                raise ValueError(
+                    "--issuer0-key is required with --resign-cert0-ecdsa-over-swapped-pk"
+                )
+            c0 = cert_off(0)
+            spx_pk0 = bytes(
+                data[dlgs_entry_off(0):dlgs_entry_off(0) + SPX_KEY_SIZE]
+            )
+            pre0 = (
+                PREIMAGE_PREFIX
+                + bytes(data[c0:c0 + CERT_SIGNED_AREA_SIZE])
+                + spx_pk0
+            )
+            sig0 = sign_digest(args.opentitantool, args.issuer0_key,
+                               hashlib.sha256(pre0).digest(), tmpdir,
+                               "tier0_swapped_pk")
+            data[c0 + CERT_OFF_ISSUER_SIG:c0 + CERT_SIZE] = sig0
 
         if args.copy_manifest_sig_to_cert0:
             if not args.sig_src:
