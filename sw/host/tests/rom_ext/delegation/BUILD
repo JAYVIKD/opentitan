@@ -55,3 +55,16 @@ rust_binary(
         "@crate_index//:log",
     ],
 )
+
+rust_binary(
+    name = "intermediate_revocation_test",
+    srcs = ["intermediate_revocation_test.rs"],
+    deps = [
+        ":delegation_rescue_lib",
+        "//sw/host/opentitanlib",
+        "@crate_index//:anyhow",
+        "@crate_index//:clap",
+        "@crate_index//:humantime",
+        "@crate_index//:log",
+    ],
+)

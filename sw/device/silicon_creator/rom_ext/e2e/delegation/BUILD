@@ -2642,3 +2642,276 @@ opentitan_test(
         timeout = "moderate",
     ),
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-16: Emergency Intermediate Key (Cert 1) Revocation Bound (`V + K + 1`)
+# ---------------------------------------------------------------------------
+
+# Compromised `Cert_1 [1..4]` (`_BL0_INTERM_ECDSA`) -> `Cert_2 [1..1]` (`_BL0_LEAF_ECDSA`), SVN=1.
+manifest(d = {
+    "name": "manifest_fpga16_interm_v1",
+    "address_translation": hex(CONST.HARDENED_TRUE),
+    "identifier": hex(CONST.OWNER),
+    "version_major": "1",
+    "version_minor": "0",
+    "security_version": "1",
+    "max_key_version": "1",
+    "binding_value": _SHARED_BINDING_VALUE,
+    "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+    "delegate_ecdsa_keys": [
+        _BL0_INTERM_ECDSA,
+        _BL0_LEAF_ECDSA,
+    ],
+    "issuer_ecdsa_keys": [
+        _OWNER_ROOT_PROD_ECDSA,
+        _BL0_INTERM_ECDSA,
+    ],
+    "delegation_chain": delegation_chain([
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "INTR",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 4,
+            min_security_version = 1,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "LEAF",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 1,
+            min_security_version = 1,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+    ]),
+})
+
+# Clean image at SVN=2 under replacement intermediate `_BL0_PREHASH_INTERM_ECDSA`.
+manifest(d = {
+    "name": "manifest_fpga16_legit_v2",
+    "address_translation": hex(CONST.HARDENED_TRUE),
+    "identifier": hex(CONST.OWNER),
+    "version_major": "1",
+    "version_minor": "0",
+    "security_version": "2",
+    "max_key_version": "1",
+    "binding_value": _SHARED_BINDING_VALUE,
+    "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+    "delegate_ecdsa_keys": [
+        _BL0_PREHASH_INTERM_ECDSA,
+        _BL0_LEAF_ECDSA,
+    ],
+    "issuer_ecdsa_keys": [
+        _OWNER_ROOT_PROD_ECDSA,
+        _BL0_PREHASH_INTERM_ECDSA,
+    ],
+    "delegation_chain": delegation_chain([
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "INTR",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 8,
+            min_security_version = 2,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "LEAF",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 2,
+            min_security_version = 2,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+    ]),
+})
+
+# Compromised `Cert_1 [1..4]` mints rogue leaf `Cert_2_evil [2..2]` (`_BL0_LEAF_ALT_ECDSA`), SVN=2.
+manifest(d = {
+    "name": "manifest_fpga16_rogue_minted_v2",
+    "address_translation": hex(CONST.HARDENED_TRUE),
+    "identifier": hex(CONST.OWNER),
+    "version_major": "1",
+    "version_minor": "0",
+    "security_version": "2",
+    "max_key_version": "1",
+    "binding_value": _SHARED_BINDING_VALUE,
+    "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+    "delegate_ecdsa_keys": [
+        _BL0_INTERM_ECDSA,
+        _BL0_LEAF_ALT_ECDSA,
+    ],
+    "issuer_ecdsa_keys": [
+        _OWNER_ROOT_PROD_ECDSA,
+        _BL0_INTERM_ECDSA,
+    ],
+    "delegation_chain": delegation_chain([
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "INTR",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 4,
+            min_security_version = 1,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "LEAF",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 2,
+            min_security_version = 2,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+    ]),
+})
+
+# Clean replacement image at `V+K+1 = 5`: `Cert_1_new [5..8] -> Cert_2_new [5..5]`.
+manifest(d = {
+    "name": "manifest_fpga16_clean_v5",
+    "address_translation": hex(CONST.HARDENED_TRUE),
+    "identifier": hex(CONST.OWNER),
+    "version_major": "1",
+    "version_minor": "0",
+    "security_version": "5",
+    "max_key_version": "1",
+    "binding_value": _SHARED_BINDING_VALUE,
+    "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+    "delegate_ecdsa_keys": [
+        _BL0_PREHASH_INTERM_ECDSA,
+        _BL0_LEAF_ECDSA,
+    ],
+    "issuer_ecdsa_keys": [
+        _OWNER_ROOT_PROD_ECDSA,
+        _BL0_PREHASH_INTERM_ECDSA,
+    ],
+    "delegation_chain": delegation_chain([
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "INTR",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 8,
+            min_security_version = 5,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "LEAF",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 5,
+            min_security_version = 5,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+    ]),
+})
+
+_FPGA16_BINS = [
+    ("interm_v1", _BL0_LEAF_ECDSA),
+    ("legit_v2", _BL0_LEAF_ECDSA),
+    ("rogue_minted_v2", _BL0_LEAF_ALT_ECDSA),
+    ("clean_v5", _BL0_LEAF_ECDSA),
+]
+
+[
+    opentitan_binary(
+        name = "bin_fpga16_{}".format(name),
+        testonly = True,
+        srcs = ["rom_ext_delegation_e2e_test.c"],
+        defines = _VIRTUAL_AB_DEFINES,
+        ecdsa_key = leaf_key,
+        exec_env = [
+            "//hw/top_earlgrey:fpga_cw340_rom_ext",
+        ],
+        linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_owner_slot_virtual",
+        manifest = ":manifest_fpga16_{}".format(name),
+        deps = _COMMON_DEPS,
+    )
+    for (name, leaf_key) in _FPGA16_BINS
+]
+
+[
+    filegroup(
+        name = "bin_fpga16_{}_signed_bin".format(name),
+        testonly = True,
+        srcs = [":bin_fpga16_{}".format(name)],
+        output_group = "fpga_cw340_rom_ext_signed_bin",
+    )
+    for (name, _) in _FPGA16_BINS
+]
+
+# Compromised `Cert_1 [1..4]` signs widened `Cert_2_evil [5..5]` at SVN=5 ->
+# `BAD_POLICY_SUBSETTING` (0x03444c03).
+mutate_bl0_delegated_image(
+    name = "img_fpga16_rogue_widened_v5",
+    src = ":bin_fpga16_rogue_minted_v2_signed_bin",
+    issuer0_key = _OWNER_ROOT_PROD_ECDSA,
+    issuer1_key = _BL0_INTERM_ECDSA,
+    leaf_key = _BL0_LEAF_ALT_ECDSA,
+    set_manifest_secver = "5",
+    set_max_secver = ["1:5"],
+    set_min_secver = ["1:5"],
+)
+
+# Compromised `Cert_1 [1..4]` signs valid-containment `Cert_2_evil [4..4]` with
+# inflated `manifest.security_version = 5` -> `BAD_VERSION` (0x05444c03).
+mutate_bl0_delegated_image(
+    name = "img_fpga16_rogue_inflated_v5",
+    src = ":bin_fpga16_rogue_minted_v2_signed_bin",
+    issuer0_key = _OWNER_ROOT_PROD_ECDSA,
+    issuer1_key = _BL0_INTERM_ECDSA,
+    leaf_key = _BL0_LEAF_ALT_ECDSA,
+    set_manifest_secver = "5",
+    set_max_secver = ["1:4"],
+    set_min_secver = ["1:4"],
+)
+
+opentitan_test(
+    name = "fpga16_emergency_intermediate_revocation_bound",
+    exec_env = {
+        "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+    },
+    fpga = fpga_params(
+        assemble = "{rom_ext}@{rom_ext_slot_a} {slot_a}@{owner_slot_a} {slot_a}@{owner_slot_b}",
+        binaries = {
+            ":bin_fpga16_interm_v1": "slot_a",
+        },
+        data = [
+            ":bin_fpga16_legit_v2_signed_bin",
+            ":bin_fpga16_rogue_minted_v2_signed_bin",
+            ":bin_fpga16_clean_v5_signed_bin",
+            ":img_fpga16_rogue_widened_v5",
+            ":img_fpga16_rogue_inflated_v5",
+        ],
+        otp = _OTP_DELEGATION,
+        rom_ext = _ROM_EXT_DELEGATION,
+        test_cmd = """
+            --img-legit-v2=$(rootpath :bin_fpga16_legit_v2_signed_bin)
+            --img-rogue-minted-v2=$(rootpath :bin_fpga16_rogue_minted_v2_signed_bin)
+            --img-clean-v5=$(rootpath :bin_fpga16_clean_v5_signed_bin)
+            --img-rogue-widened-v5=$(rootpath :img_fpga16_rogue_widened_v5)
+            --img-rogue-inflated-v5=$(rootpath :img_fpga16_rogue_inflated_v5)
+        """,
+        test_harness = "//sw/host/tests/rom_ext/delegation:intermediate_revocation_test",
+        testopt_clear_before_test = "True",
+        timeout = "moderate",
+    ),
+)
+
+test_suite(
+    name = "fpga16_intermediate_revocation_bound",
+    tests = [":fpga16_emergency_intermediate_revocation_bound"],
+)
