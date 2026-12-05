@@ -64,6 +64,8 @@ def _mutate_bl0_delegated_image_impl(ctx):
 
     for spec in ctx.attr.set_cert_type:
         args.append("--set-cert-type={}".format(spec))
+    for spec in ctx.attr.set_issuer_key_id:
+        args.append("--set-issuer-key-id={}".format(spec))
     for spec in ctx.attr.set_target_id:
         args.append("--set-target-id={}".format(spec))
     for spec in ctx.attr.set_min_secver:
@@ -132,6 +134,7 @@ _mutate_bl0_delegated_image = rule(
             allow_files = True,
         ),
         "set_cert_type": attr.string_list(),
+        "set_issuer_key_id": attr.string_list(),
         "set_target_id": attr.string_list(),
         "set_min_secver": attr.string_list(),
         "set_max_secver": attr.string_list(),

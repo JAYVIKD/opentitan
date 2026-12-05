@@ -121,6 +121,7 @@ def main() -> None:
     parser.add_argument("--issuer1-key", default=None)
     parser.add_argument("--leaf-key", default=None)
     parser.add_argument("--set-cert-type", action="append", default=[])
+    parser.add_argument("--set-issuer-key-id", action="append", default=[])
     parser.add_argument("--set-target-id", action="append", default=[])
     parser.add_argument("--set-min-secver", action="append", default=[])
     parser.add_argument("--set-max-secver", action="append", default=[])
@@ -199,6 +200,10 @@ def main() -> None:
     for spec in args.set_cert_type:
         tier, val = parse_tier_val(spec)
         struct.pack_into("<I", data, cert_off(tier) + CERT_OFF_CERT_TYPE, val)
+
+    for spec in args.set_issuer_key_id:
+        tier, val = parse_tier_val(spec)
+        struct.pack_into("<I", data, cert_off(tier) + CERT_OFF_ISSUER_KEY_ID, val)
 
     for spec in args.set_target_id:
         tier, val = parse_tier_val(spec)

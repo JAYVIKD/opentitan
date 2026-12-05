@@ -1212,3 +1212,67 @@ test_suite(
     name = "fpga03_domain_separation_suite",
     tests = [":" + t["name"] for t in _FPGA03_TESTS],
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-04: `issuer_key_id` Mismatch Tests (2 Sub-Cases)
+# ---------------------------------------------------------------------------
+
+# Tier 1 `issuer_key_id` mutated to unknown Root ID (`0xdeadbeef`) and validly
+# re-signed -> Step 1 keyring lookup rejects with `kErrorOwnershipKeyNotFound`.
+mutate_bl0_delegated_image(
+    name = "img_fpga04_tier1_unknown_root_key_id",
+    src = ":bin_bl0_tier1_prod_slot_a_signed_bin",
+    issuer0_key = _OWNER_ROOT_PROD_ECDSA,
+    leaf_key = _BL0_LEAF_ECDSA,
+    set_issuer_key_id = ["0:0xdeadbeef"],
+)
+
+# Tier 2 `issuer_key_id` mutated to `0xdeadbeef` (!= Cert1.delegate_pk.x[0])
+# and validly re-signed across both cert tiers and outer payload -> Step 4
+# rejects with `kErrorDelegationBadSignature`.
+mutate_bl0_delegated_image(
+    name = "img_fpga04_tier2_issuer_key_id_mismatch",
+    src = ":bin_bl0_tier2_dev_slot_a_signed_bin",
+    issuer0_key = _OWNER_ROOT_PROD_ECDSA,
+    issuer1_key = _BL0_INTERM_ECDSA,
+    leaf_key = _BL0_LEAF_ECDSA,
+    set_issuer_key_id = ["1:0xdeadbeef"],
+)
+
+_FPGA04_TESTS = [
+    {
+        "name": "fpga04_tier1_unknown_root_key_id",
+        "bin": ":img_fpga04_tier1_unknown_root_key_id",
+        "bfv": _BFV_OWNERSHIP_KEY_NOT_FOUND,
+    },
+    {
+        "name": "fpga04_tier2_issuer_key_id_mismatch",
+        "bin": ":img_fpga04_tier2_issuer_key_id_mismatch",
+        "bfv": CONST.BFV.DELEGATION.BAD_SIGNATURE,
+    },
+]
+
+[
+    opentitan_test(
+        name = t["name"],
+        exec_env = {
+            "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+        },
+        fpga = fpga_params(
+            assemble = "{rom_ext}@{rom_ext_slot_a} {slot_a}@{owner_slot_a}",
+            binaries = {
+                t["bin"]: "slot_a",
+            },
+            exit_failure = "PASS|FAIL|FAULT|BFV:.{8}",
+            exit_success = "BFV:{}".format(hex_digits(t["bfv"])),
+            rom_ext = _ROM_EXT_DELEGATION,
+            testopt_clear_before_test = "True",
+        ),
+    )
+    for t in _FPGA04_TESTS
+]
+
+test_suite(
+    name = "fpga04_issuer_key_id_suite",
+    tests = [":" + t["name"] for t in _FPGA04_TESTS],
+)
