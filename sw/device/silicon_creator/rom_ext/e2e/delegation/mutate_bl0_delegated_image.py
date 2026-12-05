@@ -133,6 +133,7 @@ def main() -> None:
     parser.add_argument("--strip-tier", type=int, choices=[0, 1], default=None)
     parser.add_argument("--patch-cert0-type-no-resign", default=None)
     parser.add_argument("--patch-cert0-issuer-id-from-key", default=None)
+    parser.add_argument("--resign-cert0-only", action="store_true")
     parser.add_argument("--no-resign", action="store_true")
     args = parser.parse_args()
 
@@ -240,8 +241,9 @@ def main() -> None:
                                hashlib.sha256(pre0).digest(), tmpdir, "tier0")
             data[c0 + CERT_OFF_ISSUER_SIG:c0 + CERT_SIZE] = sig0
 
-            # Re-sign Tier 2 (`certs[1]`) chained to `SHA256_BE(certs[0])`.
-            if cert_count == 2:
+            # Re-sign Tier 2 (`certs[1]`) chained to `SHA256_BE(certs[0])`,
+            # unless `--resign-cert0-only` leaves `certs[1]` untouched.
+            if cert_count == 2 and not args.resign_cert0_only:
                 if not args.issuer1_key:
                     raise ValueError("--issuer1-key is required for depth-2 images")
                 c1 = cert_off(1)

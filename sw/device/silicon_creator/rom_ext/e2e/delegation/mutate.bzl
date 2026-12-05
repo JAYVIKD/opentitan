@@ -84,6 +84,8 @@ def _mutate_bl0_delegated_image_impl(ctx):
     if patch_issuer_key:
         inputs.append(patch_issuer_key)
         args.append("--patch-cert0-issuer-id-from-key={}".format(patch_issuer_key.path))
+    if ctx.attr.resign_cert0_only:
+        args.append("--resign-cert0-only")
     if ctx.attr.no_resign:
         args.append("--no-resign")
 
@@ -129,6 +131,7 @@ _mutate_bl0_delegated_image = rule(
             providers = [[KeySetInfo], [DefaultInfo]],
             allow_files = True,
         ),
+        "resign_cert0_only": attr.bool(default = False),
         "no_resign": attr.bool(default = False),
         "_mutator": attr.label(
             default = Label("//sw/device/silicon_creator/rom_ext/e2e/delegation:mutate_bl0_delegated_image_tool"),

@@ -1065,3 +1065,40 @@ test_suite(
     name = "fpga01_tier_stripping_suite",
     tests = [":" + t["name"] for t in _FPGA01_TESTS],
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-02: Tier-2 Preimage Chain Binding (`SHA256(certs[0])`)
+# ---------------------------------------------------------------------------
+
+# Replace `Cert1_A` (max_security_version=10) with a valid Root-signed `Cert1_B`
+# (max_security_version=20) sharing the identical Delegate 1 public key while
+# leaving `Cert2` (signed over `SHA256(Cert1_A)`) untouched. Strict policy
+# containment still holds (5 <= 20); only `SHA256(Cert1_B) != SHA256(Cert1_A)`
+# causes `Cert2` verification to fail with `kErrorDelegationBadSignature`.
+mutate_bl0_delegated_image(
+    name = "img_fpga02_tier2_preimage_chain_binding",
+    src = ":bin_bl0_tier2_dev_slot_a_signed_bin",
+    issuer0_key = _OWNER_ROOT_PROD_ECDSA,
+    leaf_key = _BL0_LEAF_ECDSA,
+    resign_cert0_only = True,
+    set_max_secver = ["0:20"],
+)
+
+opentitan_test(
+    name = "fpga02_tier2_preimage_chain_binding",
+    exec_env = {
+        "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+    },
+    fpga = fpga_params(
+        assemble = "{rom_ext}@{rom_ext_slot_a} {slot_a}@{owner_slot_a}",
+        binaries = {
+            ":img_fpga02_tier2_preimage_chain_binding": "slot_a",
+        },
+        exit_failure = "PASS|FAIL|FAULT|BFV:.{8}",
+        exit_success = "BFV:{}".format(
+            hex_digits(CONST.BFV.DELEGATION.BAD_SIGNATURE),
+        ),
+        rom_ext = _ROM_EXT_DELEGATION,
+        testopt_clear_before_test = "True",
+    ),
+)
