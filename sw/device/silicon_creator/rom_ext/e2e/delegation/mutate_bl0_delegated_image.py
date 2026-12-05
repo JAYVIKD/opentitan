@@ -16,6 +16,7 @@ ROM_EXT rejects all-zero certificate signatures even in RMA lifecycle.
 
 import argparse
 import hashlib
+import json
 import os
 import struct
 import subprocess
@@ -24,6 +25,7 @@ import tempfile
 MANIFEST_ECDSA_SIG_OFF = 0
 MANIFEST_USAGE_CONSTRAINTS_OFF = 384
 MANIFEST_SIGNED_REGION_END_OFF = 828
+MANIFEST_LENGTH_OFF = 832
 MANIFEST_VERSION_MAJOR_OFF = 836
 MANIFEST_SECVER_OFF = 844
 MANIFEST_EXT_TABLE_OFF = 904
@@ -39,6 +41,7 @@ CERT_SIGNED_AREA_SIZE = 188
 CERT_SIG_SIZE = 64
 
 CERT_OFF_CERT_TYPE = 0
+CERT_OFF_ISSUER_KEY_ID = 8
 CERT_OFF_TARGET_ID = 80
 CERT_OFF_MIN_SECVER = 84
 CERT_OFF_MAX_SECVER = 88
@@ -53,6 +56,33 @@ PREIMAGE_PREFIX = b"OT-DLGC-v1\x00\x00"
 def parse_tier_val(spec: str) -> tuple[int, int]:
     tier_s, val_s = spec.split(":", 1)
     return int(tier_s, 0), int(val_s, 0)
+
+
+def get_ecdsa_key_id(opentitantool: str, key_path: str) -> int:
+    """Return the 32-bit ECDSA P-256 key ID (`x[0]` in LE), matching C."""
+    proc = subprocess.run(
+        [
+            opentitantool,
+            "--rcfile=",
+            "--format=json",
+            "ecdsa",
+            "key",
+            "show",
+            key_path,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    info = json.loads(proc.stdout)
+    otp_hex = info["otp_encoded"]
+    if otp_hex.startswith("0x") or otp_hex.startswith("0X"):
+        otp_hex = otp_hex[2:]
+    raw_yx = bytes.fromhex(otp_hex)
+    assert len(raw_yx) == 64, f"Unexpected otp_encoded length {len(raw_yx)}"
+    # otp_encoded is big-endian (Y || X); little-endian X word 0 is last 4 bytes reversed.
+    x_le = raw_yx[32:64][::-1]
+    return struct.unpack_from("<I", x_le, 0)[0]
 
 
 def sign_digest(opentitantool: str, key_path: str, digest_bytes: bytes,
@@ -87,9 +117,9 @@ def main() -> None:
     parser.add_argument("--opentitantool", required=True)
     parser.add_argument("--input", required=True)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--issuer0-key", required=True)
+    parser.add_argument("--issuer0-key", default=None)
     parser.add_argument("--issuer1-key", default=None)
-    parser.add_argument("--leaf-key", required=True)
+    parser.add_argument("--leaf-key", default=None)
     parser.add_argument("--set-cert-type", action="append", default=[])
     parser.add_argument("--set-target-id", action="append", default=[])
     parser.add_argument("--set-min-secver", action="append", default=[])
@@ -100,6 +130,10 @@ def main() -> None:
     parser.add_argument("--set-manifest-version-major", default=None)
     parser.add_argument("--corrupt-cert-sig", type=int, default=None)
     parser.add_argument("--zero-cert-sig", type=int, default=None)
+    parser.add_argument("--strip-tier", type=int, choices=[0, 1], default=None)
+    parser.add_argument("--patch-cert0-type-no-resign", default=None)
+    parser.add_argument("--patch-cert0-issuer-id-from-key", default=None)
+    parser.add_argument("--no-resign", action="store_true")
     args = parser.parse_args()
 
     with open(args.input, "rb") as f:
@@ -107,6 +141,7 @@ def main() -> None:
 
     signed_region_end = struct.unpack_from("<I", data,
                                            MANIFEST_SIGNED_REGION_END_OFF)[0]
+    manifest_length = struct.unpack_from("<I", data, MANIFEST_LENGTH_OFF)[0]
     ext_id, dlgc_off = struct.unpack_from("<II", data,
                                           MANIFEST_EXT_DLGC_ENTRY_OFF)
     if ext_id != EXT_ID_DLGC or dlgc_off == 0:
@@ -121,6 +156,31 @@ def main() -> None:
         )
     if cert_count not in (1, 2):
         raise ValueError(f"Unsupported DLGC cert_count={cert_count}")
+
+    if args.strip_tier is not None:
+        if cert_count != 2:
+            raise ValueError(
+                f"--strip-tier requires cert_count == 2, got {cert_count}"
+            )
+        c0_off = dlgc_off + DLGC_HEADER_SIZE
+        c1_off = c0_off + CERT_SIZE
+        dlgc_end = c1_off + CERT_SIZE
+        if dlgc_end != signed_region_end or signed_region_end != manifest_length:
+            raise ValueError(
+                f"--strip-tier expects DLGC at tail of signed image "
+                f"(dlgc_end=0x{dlgc_end:x}, signed_region_end=0x{signed_region_end:x}, "
+                f"length=0x{manifest_length:x})"
+            )
+        if args.strip_tier == 0:
+            data[c0_off:c0_off + CERT_SIZE] = data[c1_off:c1_off + CERT_SIZE]
+        struct.pack_into("<I", data, dlgc_off + 8, 1)
+        cert_count = 1
+        del data[c1_off:dlgc_end]
+        signed_region_end -= CERT_SIZE
+        manifest_length -= CERT_SIZE
+        struct.pack_into("<I", data, MANIFEST_SIGNED_REGION_END_OFF,
+                         signed_region_end)
+        struct.pack_into("<I", data, MANIFEST_LENGTH_OFF, manifest_length)
 
     def cert_off(tier: int) -> int:
         if tier < 0 or tier >= cert_count:
@@ -164,25 +224,45 @@ def main() -> None:
         struct.pack_into("<I", data, MANIFEST_VERSION_MAJOR_OFF,
                          int(args.set_manifest_version_major, 0))
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        # Re-sign Tier 1 (`certs[0]`) with real Tier-0 Root private key.
-        c0 = cert_off(0)
-        pre0 = PREIMAGE_PREFIX + bytes(data[c0:c0 + CERT_SIGNED_AREA_SIZE])
-        sig0 = sign_digest(args.opentitantool, args.issuer0_key,
-                           hashlib.sha256(pre0).digest(), tmpdir, "tier0")
-        data[c0 + CERT_OFF_ISSUER_SIG:c0 + CERT_SIZE] = sig0
+    patch_cert0_no_resign = (
+        args.patch_cert0_type_no_resign is not None
+        or args.patch_cert0_issuer_id_from_key is not None
+    )
 
-        # Re-sign Tier 2 (`certs[1]`) chained to `SHA256_BE(certs[0])`.
-        if cert_count == 2:
-            if not args.issuer1_key:
-                raise ValueError("--issuer1-key is required for depth-2 images")
-            c1 = cert_off(1)
-            parent_hash = hashlib.sha256(bytes(data[c0:c0 + CERT_SIZE])).digest()
-            pre1 = (PREIMAGE_PREFIX + parent_hash +
-                    bytes(data[c1:c1 + CERT_SIGNED_AREA_SIZE]))
-            sig1 = sign_digest(args.opentitantool, args.issuer1_key,
-                               hashlib.sha256(pre1).digest(), tmpdir, "tier1")
-            data[c1 + CERT_OFF_ISSUER_SIG:c1 + CERT_SIZE] = sig1
+    with tempfile.TemporaryDirectory() as tmpdir:
+        if not args.no_resign and not patch_cert0_no_resign:
+            if not args.issuer0_key:
+                raise ValueError("--issuer0-key is required when re-signing certs")
+            # Re-sign Tier 1 (`certs[0]`) with real Tier-0 Root private key.
+            c0 = cert_off(0)
+            pre0 = PREIMAGE_PREFIX + bytes(data[c0:c0 + CERT_SIGNED_AREA_SIZE])
+            sig0 = sign_digest(args.opentitantool, args.issuer0_key,
+                               hashlib.sha256(pre0).digest(), tmpdir, "tier0")
+            data[c0 + CERT_OFF_ISSUER_SIG:c0 + CERT_SIZE] = sig0
+
+            # Re-sign Tier 2 (`certs[1]`) chained to `SHA256_BE(certs[0])`.
+            if cert_count == 2:
+                if not args.issuer1_key:
+                    raise ValueError("--issuer1-key is required for depth-2 images")
+                c1 = cert_off(1)
+                parent_hash = hashlib.sha256(
+                    bytes(data[c0:c0 + CERT_SIZE])
+                ).digest()
+                pre1 = (PREIMAGE_PREFIX + parent_hash +
+                        bytes(data[c1:c1 + CERT_SIGNED_AREA_SIZE]))
+                sig1 = sign_digest(args.opentitantool, args.issuer1_key,
+                                   hashlib.sha256(pre1).digest(), tmpdir, "tier1")
+                data[c1 + CERT_OFF_ISSUER_SIG:c1 + CERT_SIZE] = sig1
+
+        if args.patch_cert0_type_no_resign is not None:
+            struct.pack_into("<I", data, cert_off(0) + CERT_OFF_CERT_TYPE,
+                             int(args.patch_cert0_type_no_resign, 0))
+
+        if args.patch_cert0_issuer_id_from_key is not None:
+            key_id = get_ecdsa_key_id(args.opentitantool,
+                                      args.patch_cert0_issuer_id_from_key)
+            struct.pack_into("<I", data, cert_off(0) + CERT_OFF_ISSUER_KEY_ID,
+                             key_id)
 
         # Optionally corrupt or zero a certificate signature AFTER signing,
         # while still re-signing the outer BL0 payload validly below so ROM_EXT
@@ -194,22 +274,25 @@ def main() -> None:
             ct = cert_off(args.zero_cert_sig)
             data[ct + CERT_OFF_ISSUER_SIG:ct + CERT_SIZE] = b"\x00" * CERT_SIG_SIZE
 
-        # Re-sign the outer payload (`manifest.ecdsa_signature`) with the real
-        # leaf private key over `usage_constraints || digest_region`.
-        selector_bits = struct.unpack_from("<I", data,
-                                           MANIFEST_USAGE_CONSTRAINTS_OFF)[0]
-        if selector_bits != 0:
-            raise ValueError(
-                f"Expected selector_bits == 0 for negative test image, got 0x{selector_bits:08x}"
+        if not args.no_resign:
+            if not args.leaf_key:
+                raise ValueError("--leaf-key is required when re-signing payload")
+            # Re-sign the outer payload (`manifest.ecdsa_signature`) with the real
+            # leaf private key over `usage_constraints || digest_region`.
+            selector_bits = struct.unpack_from("<I", data,
+                                               MANIFEST_USAGE_CONSTRAINTS_OFF)[0]
+            if selector_bits != 0:
+                raise ValueError(
+                    f"Expected selector_bits == 0 for negative test image, got 0x{selector_bits:08x}"
+                )
+            payload_digest = hashlib.sha256(
+                bytes(data[MANIFEST_USAGE_CONSTRAINTS_OFF:signed_region_end])
+            ).digest()
+            payload_sig = sign_digest(args.opentitantool, args.leaf_key,
+                                      payload_digest, tmpdir, "payload")
+            data[MANIFEST_ECDSA_SIG_OFF:MANIFEST_ECDSA_SIG_OFF + CERT_SIG_SIZE] = (
+                payload_sig
             )
-        payload_digest = hashlib.sha256(
-            bytes(data[MANIFEST_USAGE_CONSTRAINTS_OFF:signed_region_end])
-        ).digest()
-        payload_sig = sign_digest(args.opentitantool, args.leaf_key,
-                                  payload_digest, tmpdir, "payload")
-        data[MANIFEST_ECDSA_SIG_OFF:MANIFEST_ECDSA_SIG_OFF + CERT_SIG_SIZE] = (
-            payload_sig
-        )
 
     with open(args.output, "wb") as f:
         f.write(data)

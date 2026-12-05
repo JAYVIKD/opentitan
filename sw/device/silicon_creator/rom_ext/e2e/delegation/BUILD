@@ -966,3 +966,102 @@ test_suite(
         ":neg_bl0_hard_fail_no_fallback",
     ] + [":" + t["name"] for t in _SINGLE_SLOT_NEG_TESTS],
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-01: Tier-Stripping Attack Tests (5 Sub-Cases)
+# ---------------------------------------------------------------------------
+
+# `kErrorOwnershipKeyNotFound` = ERROR_(12, kModuleOwnership ('OW'), kNotFound (5)).
+_BFV_OWNERSHIP_KEY_NOT_FOUND = 0x0c4f5705
+
+mutate_bl0_delegated_image(
+    name = "img_fpga01_strip_cert2_raw",
+    src = ":bin_bl0_tier2_dev_slot_a_signed_bin",
+    no_resign = True,
+    strip_tier = 1,
+)
+
+mutate_bl0_delegated_image(
+    name = "img_fpga01_strip_cert2_forged_leaf_type",
+    src = ":bin_bl0_tier2_dev_slot_a_signed_bin",
+    leaf_key = _BL0_LEAF_ECDSA,
+    patch_cert0_type_no_resign = hex(CONST.DELEGATION.CERT_TYPE_LEAF),
+    strip_tier = 1,
+)
+
+mutate_bl0_delegated_image(
+    name = "img_fpga01_strip_cert2_del1_leaf_vs_del2_payload",
+    src = ":bin_bl0_tier2_dev_slot_a_signed_bin",
+    issuer0_key = _OWNER_ROOT_PROD_ECDSA,
+    leaf_key = _BL0_LEAF_ECDSA,
+    set_cert_type = ["0:{}".format(hex(CONST.DELEGATION.CERT_TYPE_LEAF))],
+    strip_tier = 1,
+)
+
+mutate_bl0_delegated_image(
+    name = "img_fpga01_strip_cert1_raw",
+    src = ":bin_bl0_tier2_dev_slot_a_signed_bin",
+    no_resign = True,
+    strip_tier = 0,
+)
+
+mutate_bl0_delegated_image(
+    name = "img_fpga01_strip_cert1_forged_root_issuer",
+    src = ":bin_bl0_tier2_dev_slot_a_signed_bin",
+    leaf_key = _BL0_LEAF_ECDSA,
+    patch_cert0_issuer_id_from_key = _OWNER_ROOT_PROD_ECDSA,
+    strip_tier = 0,
+)
+
+_FPGA01_TESTS = [
+    {
+        "name": "fpga01_strip_cert2_raw",
+        "bin": ":img_fpga01_strip_cert2_raw",
+        "bfv": CONST.BFV.DELEGATION.BAD_CERT_TYPE,
+    },
+    {
+        "name": "fpga01_strip_cert2_forged_leaf_type",
+        "bin": ":img_fpga01_strip_cert2_forged_leaf_type",
+        "bfv": CONST.BFV.DELEGATION.BAD_SIGNATURE,
+    },
+    {
+        "name": "fpga01_strip_cert2_del1_leaf_vs_del2_payload",
+        "bin": ":img_fpga01_strip_cert2_del1_leaf_vs_del2_payload",
+        "bfv": CONST.BFV.SIGVERIFY.BAD_ECDSA_SIGNATURE,
+    },
+    {
+        "name": "fpga01_strip_cert1_raw",
+        "bin": ":img_fpga01_strip_cert1_raw",
+        "bfv": _BFV_OWNERSHIP_KEY_NOT_FOUND,
+    },
+    {
+        "name": "fpga01_strip_cert1_forged_root_issuer",
+        "bin": ":img_fpga01_strip_cert1_forged_root_issuer",
+        "bfv": CONST.BFV.DELEGATION.BAD_SIGNATURE,
+    },
+]
+
+[
+    opentitan_test(
+        name = t["name"],
+        exec_env = {
+            "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+        },
+        fpga = fpga_params(
+            assemble = "{rom_ext}@{rom_ext_slot_a} {slot_a}@{owner_slot_a}",
+            binaries = {
+                t["bin"]: "slot_a",
+            },
+            exit_failure = "PASS|FAIL|FAULT|BFV:.{8}",
+            exit_success = "BFV:{}".format(hex_digits(t["bfv"])),
+            rom_ext = _ROM_EXT_DELEGATION,
+            testopt_clear_before_test = "True",
+        ),
+    )
+    for t in _FPGA01_TESTS
+]
+
+test_suite(
+    name = "fpga01_tier_stripping_suite",
+    tests = [":" + t["name"] for t in _FPGA01_TESTS],
+)

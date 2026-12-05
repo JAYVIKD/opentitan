@@ -28,19 +28,34 @@ def _mutate_bl0_delegated_image_impl(ctx):
     issuer0 = _resolve_key(ctx.attr.issuer0_key, "issuer0_key")
     issuer1 = _resolve_key(ctx.attr.issuer1_key, "issuer1_key")
     leaf = _resolve_key(ctx.attr.leaf_key, "leaf_key")
+    patch_issuer_key = _resolve_key(
+        ctx.attr.patch_cert0_issuer_id_from_key,
+        "patch_cert0_issuer_id_from_key",
+    )
+
+    patch_cert0_no_resign = bool(ctx.attr.patch_cert0_type_no_resign) or bool(patch_issuer_key)
+    if not ctx.attr.no_resign:
+        if not leaf:
+            fail("leaf_key is required unless no_resign = True")
+        if not patch_cert0_no_resign and not issuer0:
+            fail("issuer0_key is required unless no_resign = True or patching cert0 without re-sign")
 
     out = ctx.actions.declare_file("{}.signed.bin".format(ctx.attr.name))
-    inputs = [ctx.file.src, issuer0, leaf]
+    inputs = [ctx.file.src]
     args = [
         "--opentitantool={}".format(opentitantool.executable.path),
         "--input={}".format(ctx.file.src.path),
         "--output={}".format(out.path),
-        "--issuer0-key={}".format(issuer0.path),
-        "--leaf-key={}".format(leaf.path),
     ]
+    if issuer0:
+        inputs.append(issuer0)
+        args.append("--issuer0-key={}".format(issuer0.path))
     if issuer1:
         inputs.append(issuer1)
         args.append("--issuer1-key={}".format(issuer1.path))
+    if leaf:
+        inputs.append(leaf)
+        args.append("--leaf-key={}".format(leaf.path))
 
     for spec in ctx.attr.set_cert_type:
         args.append("--set-cert-type={}".format(spec))
@@ -62,6 +77,15 @@ def _mutate_bl0_delegated_image_impl(ctx):
         args.append("--corrupt-cert-sig={}".format(ctx.attr.corrupt_cert_sig))
     if ctx.attr.zero_cert_sig >= 0:
         args.append("--zero-cert-sig={}".format(ctx.attr.zero_cert_sig))
+    if ctx.attr.strip_tier >= 0:
+        args.append("--strip-tier={}".format(ctx.attr.strip_tier))
+    if ctx.attr.patch_cert0_type_no_resign:
+        args.append("--patch-cert0-type-no-resign={}".format(ctx.attr.patch_cert0_type_no_resign))
+    if patch_issuer_key:
+        inputs.append(patch_issuer_key)
+        args.append("--patch-cert0-issuer-id-from-key={}".format(patch_issuer_key.path))
+    if ctx.attr.no_resign:
+        args.append("--no-resign")
 
     ctx.actions.run(
         outputs = [out],
@@ -80,7 +104,6 @@ _mutate_bl0_delegated_image = rule(
         "issuer0_key": attr.label_keyed_string_dict(
             providers = [[KeySetInfo], [DefaultInfo]],
             allow_files = True,
-            mandatory = True,
         ),
         "issuer1_key": attr.label_keyed_string_dict(
             providers = [[KeySetInfo], [DefaultInfo]],
@@ -89,7 +112,6 @@ _mutate_bl0_delegated_image = rule(
         "leaf_key": attr.label_keyed_string_dict(
             providers = [[KeySetInfo], [DefaultInfo]],
             allow_files = True,
-            mandatory = True,
         ),
         "set_cert_type": attr.string_list(),
         "set_target_id": attr.string_list(),
@@ -101,6 +123,13 @@ _mutate_bl0_delegated_image = rule(
         "set_manifest_version_major": attr.string(),
         "corrupt_cert_sig": attr.int(default = -1),
         "zero_cert_sig": attr.int(default = -1),
+        "strip_tier": attr.int(default = -1),
+        "patch_cert0_type_no_resign": attr.string(),
+        "patch_cert0_issuer_id_from_key": attr.label_keyed_string_dict(
+            providers = [[KeySetInfo], [DefaultInfo]],
+            allow_files = True,
+        ),
+        "no_resign": attr.bool(default = False),
         "_mutator": attr.label(
             default = Label("//sw/device/silicon_creator/rom_ext/e2e/delegation:mutate_bl0_delegated_image_tool"),
             executable = True,
