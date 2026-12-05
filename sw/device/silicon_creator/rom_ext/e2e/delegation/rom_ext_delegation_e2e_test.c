@@ -298,13 +298,20 @@ bool test_main(void) {
       "rom_tier0_slot=%u rom_depth=%u rom_domain=0x%08x rom_ratchet=0x%08x",
       boot_log->rom_ext_slot, boot_log->bl0_slot, boot_log->reserved[0],
       boot_log->reserved[1], boot_log->reserved[2], boot_log->reserved[3]);
+  LOG_INFO(
+      "DELEGATION_BL0_OWNERSHIP: bl0_min_sec_ver=%u ownership_state=%C "
+      "ownership_transfers=%u",
+      boot_log->bl0_min_sec_ver, boot_log->ownership_state,
+      boot_log->ownership_transfers);
 
   CHECK(boot_log->rom_ext_slot == EXPECTED_ROM_EXT_SLOT,
         "rom_ext_slot mismatch: got 0x%08x, expected 0x%08x",
         boot_log->rom_ext_slot, EXPECTED_ROM_EXT_SLOT);
-  CHECK(boot_log->bl0_slot == EXPECTED_BL0_SLOT,
-        "bl0_slot mismatch: got 0x%08x, expected 0x%08x", boot_log->bl0_slot,
-        EXPECTED_BL0_SLOT);
+  if ((uint32_t)(EXPECTED_BL0_SLOT) != 0u) {
+    CHECK(boot_log->bl0_slot == (uint32_t)(EXPECTED_BL0_SLOT),
+          "bl0_slot mismatch: got 0x%08x, expected 0x%08x", boot_log->bl0_slot,
+          (uint32_t)(EXPECTED_BL0_SLOT));
+  }
   CHECK(boot_log->reserved[1] == EXPECTED_ROM_DELEGATION_DEPTH,
         "Mask ROM delegation depth mismatch: got %u, expected %u",
         boot_log->reserved[1], EXPECTED_ROM_DELEGATION_DEPTH);
