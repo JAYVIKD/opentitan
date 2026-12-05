@@ -1623,3 +1623,116 @@ test_suite(
     name = "fpga07_pq_key_substitution_suite",
     tests = [":" + t["name"] for t in _FPGA07_TESTS],
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-08: `device_id` Selector Bits (`0..7`) Constraint Tests (5 Sub-Cases)
+# ---------------------------------------------------------------------------
+
+# Little-endian 32-bit words of `HW_CFG0.DEVICE_ID` in `_OTP_DELEGATION`
+# (`DEVICE_ID = "0000000011111111222222223333333344444444555555556666666600010001"`).
+_OTP_DEVICE_ID_WORDS = [
+    0x00010001,
+    0x66666666,
+    0x55555555,
+    0x44444444,
+    0x33333333,
+    0x22222222,
+    0x11111111,
+    0x00000000,
+]
+
+_FPGA08_CASES = [
+    {
+        "name": "fpga08_device_id_fleet_wide_0x00",
+        "usage_constraint": 0x7800,
+        "device_id": [0xdeadbeef] * 8,
+        "bfv": None,
+    },
+    {
+        "name": "fpga08_device_id_sku_masked_0x03_match",
+        "usage_constraint": 0x7803,
+        "device_id": _OTP_DEVICE_ID_WORDS[:2] + [0xdeadbeef] * 6,
+        "bfv": None,
+    },
+    {
+        "name": "fpga08_device_id_full_nodelock_0xff_match",
+        "usage_constraint": 0x78ff,
+        "device_id": _OTP_DEVICE_ID_WORDS,
+        "bfv": None,
+    },
+    {
+        "name": "fpga08_device_id_sku_masked_word1_mismatch",
+        "usage_constraint": 0x7803,
+        "device_id": [0x00010001, 0x66666667] + [0xdeadbeef] * 6,
+        "bfv": CONST.BFV.DELEGATION.BAD_DEVICE_ID,
+    },
+    {
+        "name": "fpga08_device_id_full_nodelock_word5_mismatch",
+        "usage_constraint": 0x78ff,
+        "device_id": _OTP_DEVICE_ID_WORDS[:5] + [0x22222223] + _OTP_DEVICE_ID_WORDS[6:],
+        "bfv": CONST.BFV.DELEGATION.BAD_DEVICE_ID,
+    },
+]
+
+[
+    manifest(d = {
+        "name": "manifest_{}".format(c["name"]),
+        "identifier": hex(CONST.OWNER),
+        "version_major": "1",
+        "version_minor": "0",
+        "security_version": "1",
+        "max_key_version": "1",
+        "binding_value": _SHARED_BINDING_VALUE,
+        "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+        "delegate_ecdsa_keys": [_BL0_LEAF_ECDSA],
+        "issuer_ecdsa_keys": [_OWNER_ROOT_PROD_ECDSA],
+        "delegation_chain": delegation_chain([
+            delegation_cert(
+                allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+                cert_type = "LEAF",
+                device_id = c["device_id"],
+                key_diversifier = [0] * 7,
+                key_domain = "Prod",
+                max_security_version = 5,
+                min_security_version = 1,
+                target_identifier = "OTB0",
+                usage_constraint = c["usage_constraint"],
+            ),
+        ]),
+    })
+    for c in _FPGA08_CASES
+]
+
+[
+    opentitan_test(
+        name = c["name"],
+        srcs = ["rom_ext_delegation_e2e_test.c"],
+        defines = [
+            "EXPECTED_ROM_EXT_SLOT=kBootSlotA",
+            "EXPECTED_ROM_DELEGATION_DEPTH=0u",
+            "EXPECTED_BL0_SLOT=kBootSlotA",
+            "CHECK_KEYMGR_CDI1=0",
+            "CHECK_DEBUG_LOCKED=0",
+            "BOOT_SVC_DENIAL_MODE=0",
+        ],
+        ecdsa_key = _BL0_LEAF_ECDSA,
+        exec_env = {
+            "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+        },
+        fpga = fpga_params(
+            exit_failure = "PASS|FAIL|FAULT|BFV:.{8}" if c["bfv"] else DEFAULT_TEST_FAILURE_MSG,
+            exit_success = "BFV:{}".format(hex_digits(c["bfv"])) if c["bfv"] else DEFAULT_TEST_SUCCESS_MSG,
+            otp = _OTP_DELEGATION,
+            rom_ext = _ROM_EXT_DELEGATION,
+            testopt_clear_before_test = "True",
+        ),
+        manifest = ":manifest_{}".format(c["name"]),
+        deps = _COMMON_DEPS,
+    )
+    for c in _FPGA08_CASES
+]
+
+test_suite(
+    name = "fpga08_device_id_suite",
+    tests = [":" + c["name"] for c in _FPGA08_CASES],
+)
