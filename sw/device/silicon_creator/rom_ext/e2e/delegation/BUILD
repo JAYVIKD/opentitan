@@ -2915,3 +2915,141 @@ test_suite(
     name = "fpga16_intermediate_revocation_bound",
     tests = [":fpga16_emergency_intermediate_revocation_bound"],
 )
+
+# ---------------------------------------------------------------------------
+# FPGA-17: Bidirectional Transition (Delegated -> Direct & Direct -> Delegated)
+# ---------------------------------------------------------------------------
+
+manifest(d = {
+    "name": "manifest_fpga17_dlg_a_svn1",
+    "address_translation": hex(CONST.HARDENED_TRUE),
+    "identifier": hex(CONST.OWNER),
+    "version_major": "1",
+    "version_minor": "0",
+    "security_version": "1",
+    "max_key_version": "1",
+    "binding_value": _SHARED_BINDING_VALUE,
+    "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+    "delegate_ecdsa_keys": [_BL0_LEAF_ECDSA],
+    "issuer_ecdsa_keys": [_OWNER_ROOT_PROD_ECDSA],
+    "delegation_chain": delegation_chain([
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "LEAF",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 3,
+            min_security_version = 1,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+    ]),
+})
+
+manifest(d = {
+    "name": "manifest_fpga17_direct_svn4",
+    "address_translation": hex(CONST.HARDENED_TRUE),
+    "identifier": hex(CONST.OWNER),
+    "version_major": "1",
+    "version_minor": "0",
+    "security_version": "4",
+    "max_key_version": "1",
+    "binding_value": _SHARED_BINDING_VALUE,
+})
+
+manifest(d = {
+    "name": "manifest_fpga17_dlg_b_svn5",
+    "address_translation": hex(CONST.HARDENED_TRUE),
+    "identifier": hex(CONST.OWNER),
+    "version_major": "1",
+    "version_minor": "0",
+    "security_version": "5",
+    "max_key_version": "1",
+    "binding_value": _SHARED_BINDING_VALUE,
+    "root_ecdsa_key": _OWNER_ROOT_PROD_ECDSA,
+    "delegate_ecdsa_keys": [_BL0_INTERM_ECDSA],
+    "issuer_ecdsa_keys": [_OWNER_ROOT_PROD_ECDSA],
+    "delegation_chain": delegation_chain([
+        delegation_cert(
+            allowed_slots = CONST.DELEGATION.ALLOWED_SLOTS_BOTH,
+            cert_type = "LEAF",
+            key_diversifier = [0] * 7,
+            key_domain = "Prod",
+            max_security_version = 5,
+            min_security_version = 5,
+            target_identifier = "OTB0",
+            usage_constraint = CONST.DELEGATION.USAGE_CONSTRAINT_CAPABILITY_MASK,
+        ),
+    ]),
+})
+
+_FPGA17_BINS = [
+    ("dlg_a_svn1", _BL0_LEAF_ECDSA),
+    ("direct_svn4", _OWNER_ROOT_PROD_ECDSA),
+    ("dlg_b_svn5", _BL0_INTERM_ECDSA),
+]
+
+[
+    opentitan_binary(
+        name = "bin_fpga17_{}".format(name),
+        testonly = True,
+        srcs = ["rom_ext_delegation_e2e_test.c"],
+        defines = _VIRTUAL_AB_DEFINES,
+        ecdsa_key = sign_key,
+        exec_env = [
+            "//hw/top_earlgrey:fpga_cw340_rom_ext",
+        ],
+        linker_script = "//sw/device/lib/testing/test_framework:ottf_ld_silicon_owner_slot_virtual",
+        manifest = ":manifest_fpga17_{}".format(name),
+        deps = _COMMON_DEPS,
+    )
+    for (name, sign_key) in _FPGA17_BINS
+]
+
+[
+    filegroup(
+        name = "bin_fpga17_{}_signed_bin".format(name),
+        testonly = True,
+        srcs = [":bin_fpga17_{}".format(name)],
+        output_group = "fpga_cw340_rom_ext_signed_bin",
+    )
+    for (name, _) in _FPGA17_BINS
+]
+
+mutate_bl0_delegated_image(
+    name = "img_fpga17_dlg_a_inflated_svn4",
+    src = ":bin_fpga17_dlg_a_svn1_signed_bin",
+    issuer0_key = _OWNER_ROOT_PROD_ECDSA,
+    leaf_key = _BL0_LEAF_ECDSA,
+    set_manifest_secver = "4",
+)
+
+opentitan_test(
+    name = "fpga17_bidirectional_mode_transition",
+    exec_env = {
+        "//hw/top_earlgrey:fpga_cw340_rom_ext": None,
+    },
+    fpga = fpga_params(
+        assemble = "{rom_ext}@{rom_ext_slot_a} {slot_a}@{owner_slot_a} {slot_a}@{owner_slot_b}",
+        binaries = {
+            ":bin_fpga17_dlg_a_svn1": "slot_a",
+        },
+        data = [
+            ":bin_fpga17_dlg_a_svn1_signed_bin",
+            ":img_fpga17_dlg_a_inflated_svn4",
+            ":bin_fpga17_direct_svn4_signed_bin",
+            ":bin_fpga17_dlg_b_svn5_signed_bin",
+        ],
+        otp = _OTP_DELEGATION,
+        rom_ext = _ROM_EXT_DELEGATION,
+        test_cmd = """
+            --img-dlg-a-svn1=$(rootpath :bin_fpga17_dlg_a_svn1_signed_bin)
+            --img-dlg-a-inflated-svn4=$(rootpath :img_fpga17_dlg_a_inflated_svn4)
+            --img-direct-svn4=$(rootpath :bin_fpga17_direct_svn4_signed_bin)
+            --img-dlg-b-svn5=$(rootpath :bin_fpga17_dlg_b_svn5_signed_bin)
+        """,
+        test_harness = "//sw/host/tests/rom_ext/delegation:mode_transition_test",
+        testopt_clear_before_test = "True",
+        timeout = "moderate",
+    ),
+)
